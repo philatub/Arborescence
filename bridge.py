@@ -35,12 +35,11 @@ class Movie:
             raise RuntimeError('Lecture vidéo interrompue')
 
     def close(self):
-        self.process.terminate()
-        try:
-            self.process.communicate(timeout=2)
-        except subprocess.TimeoutExpired:
-            self.process.kill()
-            self.process.communicate()
+        # This private decoder only writes pixels to the pipe. Do not drain
+        # an unlimited loop into RAM or wait on a blocked writer at shutdown.
+        self.process.kill()
+        self.process.stdout.close()
+        self.process.wait()
 
 
 class Sender:
