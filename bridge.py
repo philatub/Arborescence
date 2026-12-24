@@ -10,7 +10,7 @@ import struct
 import subprocess
 import threading
 import time
-from common import (ROOT, Codec, native, W, H, SIZE, CAP, HEADER, INFO, P, I,
+from common import (ROOT, Codec, native, FORMATS, RATES, MAX_PACKET, profile, HEADER, P, I,
                     exact, stamp, deadline, wait_until, parse_header)
 
 
@@ -21,17 +21,17 @@ def osc(channel, mode):
 
 class Movie:
     """Loop a local SDR clip, never opening audio or a network protocol."""
-    def __init__(self, path):
+    def __init__(self, path, w, h, fps):
         tools = ROOT/'build/tools/imageio_ffmpeg/binaries'
         ffmpeg = next(tools.glob('ffmpeg-macos-aarch64-*'), 'ffmpeg')
         self.process = subprocess.Popen([
             str(ffmpeg),'-nostdin','-loglevel','error','-protocol_whitelist','file',
             '-stream_loop','-1','-i',str(path.resolve(strict=True)), '-map','0:v:0',
-            '-an','-sn','-dn','-vf','fps=60,scale=1920:1080:force_original_aspect_ratio=decrease:in_color_matrix=bt709,pad=1920:1080:(ow-iw)/2:(oh-ih)/2',
+            '-an','-sn','-dn','-vf',f'fps={fps},scale={w}:{h}:force_original_aspect_ratio=decrease:in_color_matrix=bt709,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2',
             '-pix_fmt','bgra','-f','rawvideo','pipe:1'], stdout=subprocess.PIPE)
 
     def read(self, buf):
-        if self.process.stdout.readinto(memoryview(buf).cast('B')) != SIZE:
+        if self.process.stdout.readinto(memoryview(buf).cast('B')) != len(buf):
             raise RuntimeError('Lecture vidéo interrompue')
 
     def close(self):
@@ -42,31 +42,14 @@ class Movie:
         self.process.wait()
 
 
-class Sender:
-    def __init__(self, channel, host, port, source):
-        self.channel = channel
-        self.mode = 1 if source else 2
+class Publisher:
+    """One video subscriber and separate optional metadata connections."""
+    def __init__(self, host, port):
         self.video = None
         self.lock = threading.Lock()
         self.slots = threading.BoundedSemaphore(6)
-        self.osc = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self.osc.bind(('127.0.0.1', port+100))
-        self.osc.setblocking(False)
         self.server = socket.create_server((host, port), backlog=6)
         self.server.settimeout(.3)
-        self.codec = Codec(3)
-        self.raw = C.create_string_buffer(SIZE)
-        self.packet = C.create_string_buffer(CAP)
-        self.black = C.create_string_buffer(SIZE)
-        self.sy = None
-        if source:
-            self.sy = C.CDLL(str(ROOT/'build/syphon.dylib'))
-            name = None if source == '@test' else source.encode()
-            if not native(self.sy, 'ar_open', I, C.c_char_p, I, I)(name, W, H):
-                raise RuntimeError('Source Syphon absente ou ambiguë')
-            self.read = native(self.sy, 'ar_read', I, P, I, I)
-            self.stop = native(self.sy, 'ar_stop', None)
-            native(self.sy, 'ar_pump', None)
 
     def serve(self):
         while True:
@@ -111,6 +94,46 @@ class Sender:
             s.close()
             self.slots.release()
 
+
+    def disconnect(self):
+        with self.lock:
+            s, self.video = self.video, None
+        if s:
+            try:
+                s.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+    def close(self):
+        self.server.close()
+        self.disconnect()
+
+
+class Sender(Publisher):
+    def __init__(self, channel, host, port, source, height=1080, fps=30):
+        self.w,self.info=profile(height,fps)
+        self.h,self.fps=height,fps
+        size=self.w*self.h*4
+        super().__init__(host, port)
+        self.channel = channel
+        self.mode = 1 if source else 2
+        self.osc = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.osc.bind(('127.0.0.1', port+100))
+        self.osc.setblocking(False)
+        self.codec = Codec(3,self.w,self.h,601 if height==480 else 709)
+        self.raw = C.create_string_buffer(size)
+        self.packet = C.create_string_buffer(MAX_PACKET)
+        self.black = C.create_string_buffer(size)
+        self.sy = None
+        if source:
+            self.sy = C.CDLL(str(ROOT/'build/syphon.dylib'))
+            name = None if source == '@test' else source.encode()
+            if not native(self.sy, 'ar_open', I, C.c_char_p, I, I)(name, self.w, self.h):
+                raise RuntimeError('Source Syphon absente ou ambiguë')
+            self.read = native(self.sy, 'ar_read', I, P, I, I)
+            self.stop = native(self.sy, 'ar_stop', None)
+            native(self.sy, 'ar_pump', None)
+
     def run(self, detail, source, movie=None):
         threading.Thread(target=self.serve, daemon=True).start()
         if movie:
@@ -121,9 +144,9 @@ class Sender:
         start = time.monotonic()
         sent = skipped = repeats = total = 0
         while True:
-            now = time.time_ns() * 60 // 1_000_000_000
+            now = time.time_ns() * self.fps // 1_000_000_000
             frame = max(now, last+1) if last is not None else now
-            wait_until(deadline(frame))
+            wait_until(deadline(frame,self.fps))
             for _ in range(32):
                 try:
                     msg = self.osc.recv(512)
@@ -147,14 +170,14 @@ class Sender:
             last = frame
             pixels = self.raw
             if self.mode == 2 or (source == '@test' and self.mode == 1):
-                self.codec.pattern(pixels, W, H, self.channel, frame & 65535, detail)
+                self.codec.pattern(pixels, self.w, self.h, self.channel, frame & 65535, detail)
                 fresh = 0
             if movie and self.mode == 1:
                 movie.read(pixels)
             elif self.mode == 1:
-                result = self.read(pixels, W, H)
+                result = self.read(pixels, self.w, self.h)
                 if result < 0:
-                    raise RuntimeError('Syphon perdu ou format différent de 1920 × 1080 BGRA8')
+                    raise RuntimeError('Syphon perdu ou format différent du profil BGRA8 choisi')
                 if result:
                     fresh = time.monotonic()
                 else:
@@ -165,11 +188,11 @@ class Sender:
                 pixels = self.black
             if self.sy and self.mode != 1:
                 self.sy.ar_pump()
-            n = self.codec.encode(self.codec.ctx, pixels, W*4, self.packet, CAP)
-            if not 0 < n <= CAP:
+            n = self.codec.encode(self.codec.ctx, pixels, self.w*4, self.packet, MAX_PACKET)
+            if not 0 < n <= MAX_PACKET:
                 raise RuntimeError('Échec VMX')
             try:
-                s.sendall(HEADER.pack(1, 2, stamp(frame), 0, n+32)+INFO)
+                s.sendall(HEADER.pack(1, 2, stamp(frame,self.fps), 0, n+32)+self.info)
                 s.sendall(memoryview(self.packet).cast('B')[:n])
             except OSError:
                 try:
@@ -190,7 +213,7 @@ class Sender:
                 sent = skipped = repeats = total = 0
 
     def close(self):
-        self.server.close()
+        super().close()
         self.osc.close()
         self.codec.close()
         if self.sy:
@@ -205,6 +228,8 @@ def main():
     inputs = parser.add_mutually_exclusive_group()
     inputs.add_argument('--movie', type=Path, help='Fichier vidéo local SDR en boucle')
     inputs.add_argument('--source', help='Application/Nom Syphon ou @test pour une boucle privée')
+    parser.add_argument('--height', type=int, choices=FORMATS, default=1080)
+    parser.add_argument('--fps', type=int, choices=RATES, default=30)
     parser.add_argument('--detail', action='store_true')
     args = parser.parse_args()
     if args.list:
@@ -214,14 +239,18 @@ def main():
         parser.error('Adresse unicast locale requise')
     host = str(args.lan or '127.0.0.1')
     port = 6500+args.channel
-    sender = Sender(args.channel, host, port, args.source)
+    try:
+        profile(args.height,args.fps)
+    except ValueError as exc:
+        parser.error(str(exc))
+    sender = Sender(args.channel, host, port, args.source,args.height,args.fps)
     service = movie = None
     def terminate(*_):
         raise KeyboardInterrupt
     signal.signal(signal.SIGTERM, terminate)
     try:
         if args.movie:
-            movie = Movie(args.movie)
+            movie = Movie(args.movie,sender.w,sender.h,sender.fps)
         if args.lan:
             node = re.sub('[^A-Z0-9-]', '', socket.gethostname().split('.')[0].upper())[:28] or 'MAC'
             name = f'{node} (Arborescence {args.channel:02d})'

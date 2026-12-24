@@ -18,7 +18,7 @@ checkout openmediatransport/libvmx "$vmx" vmx
 src="$out/vmx-$vmx/src"
 cp "$src/../LICENSE.txt" "$out/VMX.txt"
 case "$(uname -sm)" in
-  'Linux aarch64') flags=(-shared -pthread);;
+  'Linux aarch64'|'Linux armv7l') exec bash pi/compile.sh;;
   'Darwin arm64') flags=(-dynamiclib -install_name @executable_path/libarbo.so);;
   *) echo "Cible attendue : macOS Apple Silicon ou Linux ARM64." >&2; exit 1;;
 esac

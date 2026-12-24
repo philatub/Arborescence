@@ -8,7 +8,7 @@ import subprocess
 import sys
 import time
 from bridge import osc
-from common import ROOT
+from common import ROOT, profile
 
 
 def routes(config):
@@ -19,8 +19,10 @@ def routes(config):
         channel = item['channel']
         if type(channel) != int or channel not in range(1,9) or channel in result:
             raise ValueError('Chaque canal de 1 à 8 doit être unique')
-        inputs = set(item)-{'channel'}
-        command = [sys.executable, str(ROOT/'bridge.py'), '--channel', str(channel)]
+        inputs = set(item)-{'channel','height','fps'}
+        height,fps=item.get('height',1080),item.get('fps',30)
+        profile(height,fps)
+        command = [sys.executable, str(ROOT/'bridge.py'), '--channel', str(channel),'--height',str(height),'--fps',str(fps)]
         if inputs == {'source'} and isinstance(item['source'],str) and item['source']:
             command.extend(['--source',item['source']])
         elif inputs == {'movie'} and isinstance(item['movie'],str) and Path(item['movie']).is_file():

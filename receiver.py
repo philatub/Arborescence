@@ -8,24 +8,26 @@ import socket
 import signal
 import threading
 import time
-from common import (ROOT, Codec, native, W, H, SIZE, CAP, HEADER, SUB, INFO, P, I,
+from common import (ROOT, Codec, native, W, H, MAX_PACKET, FORMATS, RATES, profile, HEADER, SUB, P, I,
                     exact, stamp, index, deadline, wait_until, parse_header)
 
 
-def code(pixels):
+def code(pixels,w=W,h=H):
     # Twenty grey cells: four channel bits, then the low sixteen frame bits.
     value = 0
     for i in range(20):
-        offset = 4*((H*7//8)*W + (2*i+1)*W//40)
+        offset = 4*((h*7//8)*w + (2*i+1)*w//40)
         value = (value << 1) | (pixels[offset][0] > 128)
     return value
 
 
 class Feed:
-    def __init__(self, host, channel, threads, pool, check):
+    def __init__(self, host, channel, threads, pool, check, height=1080, fps=30):
+        self.w,self.info=profile(height,fps)
+        self.h,self.fps=height,fps
         self.channel = channel
-        self.codec = Codec(threads)
-        self.free = collections.deque(C.create_string_buffer(SIZE) for _ in range(pool))
+        self.codec = Codec(threads,self.w,self.h,601 if height==480 else 709)
+        self.free = collections.deque(C.create_string_buffer(self.w*self.h*4) for _ in range(pool))
         self.frames = {}
         self.lock = threading.Lock()
         self.sock = socket.create_connection((host, 6500+channel), timeout=4)
@@ -44,7 +46,7 @@ class Feed:
     def worker(self):
         try:
             self.sock.sendall(HEADER.pack(1,1,0,0,len(SUB))+SUB)
-            buf = C.create_string_buffer(CAP+32)
+            buf = C.create_string_buffer(MAX_PACKET+32)
             head = bytearray(16)
             data = memoryview(buf).cast('B')
             while not self.stop:
@@ -53,10 +55,10 @@ class Feed:
                 exact(self.sock, data[:length])
                 if kind == 1:
                     continue
-                if data[:32] != INFO:
-                    raise ValueError('Flux attendu : VMX1 1080p60 BT.709 sans alpha')
-                frame = index(pts)
-                if stamp(frame) != pts or (self.last is not None and frame <= self.last):
+                if data[:32] != self.info:
+                    raise ValueError(f'Flux attendu : VMX1 {self.h}p{self.fps} sans alpha')
+                frame = index(pts,self.fps)
+                if stamp(frame,self.fps) != pts or (self.last is not None and frame <= self.last):
                     raise ValueError('PTS incompatibles avec la grille Arborescence')
                 with self.lock:
                     if not self.free:
@@ -64,10 +66,10 @@ class Feed:
                         self.overrun += 1
                     target = self.free.popleft()
                 before = time.monotonic()
-                if not self.codec.decode(self.codec.ctx, C.byref(buf,32), length-extra-32, target, W*4):
+                if not self.codec.decode(self.codec.ctx, C.byref(buf,32), length-extra-32, target, self.w*4):
                     raise ValueError('VMX illisible')
                 end = time.monotonic()
-                wrong = self.check and code(target) != (self.channel << 16 | (frame & 65535))
+                wrong = self.check and code(target,self.w,self.h) != (self.channel << 16 | (frame & 65535))
                 with self.lock:
                     self.times.append((end-before)*1000)
                     self.bytes += length+16
@@ -124,11 +126,12 @@ class Screen:
 
 
 def run(args):
+    rate=args.fps
     feeds = []
     screen = None
     try:
         for ch in args.channels:
-            feeds.append(Feed(args.host, ch, args.threads, args.delay+5, args.check))
+            feeds.append(Feed(args.host, ch, args.threads, args.delay+5, args.check,args.height,rate))
         if args.kms:
             screen = Screen(args.kms, len(feeds))
         for f in feeds:
@@ -136,14 +139,14 @@ def run(args):
         for f in feeds:
             if not f.ready.wait(6) or f.error:
                 raise RuntimeError(f.error or 'Délai de réception dépassé')
-            if abs(deadline(f.last)-time.time_ns()) > 1_000_000_000:
+            if abs(deadline(f.last,rate)-time.time_ns()) > 1_000_000_000:
                 raise RuntimeError('Horloges trop éloignées')
-        first = time.time_ns()*60//10**9 + 60
+        first = time.time_ns()*rate//10**9 + rate
         missing = groups = worst = 0
         base = []
         start = None
-        for frame in range(first-60, first+args.seconds*60):
-            target = deadline(frame+args.delay)
+        for frame in range(first-rate, first+args.seconds*rate):
+            target = deadline(frame+args.delay,rate)
             wait_until(target)
             if frame == first:
                 start = time.monotonic()
@@ -168,7 +171,7 @@ def run(args):
                 if p is not None:
                     with f.lock:
                         f.free.append(p)
-        wait_until(deadline(first+args.seconds*60+args.delay))
+        wait_until(deadline(first+args.seconds*rate+args.delay,rate))
         elapsed = time.monotonic()-start
         reports = [f.report(elapsed) for f in feeds]
         missed = [screen.missed(i)-v for i,v in enumerate(base)]
@@ -189,12 +192,20 @@ if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('host')
     p.add_argument('channels', nargs='+', type=int, choices=range(1,9))
+    p.add_argument('--height',type=int,choices=FORMATS,default=1080)
+    p.add_argument('--fps',type=int,choices=RATES,default=30)
     p.add_argument('--seconds', type=int, default=30)
     p.add_argument('--threads', type=int, choices=range(1,5), default=2)
     p.add_argument('--delay', type=int, choices=range(1,13), default=4)
     p.add_argument('--check', action='store_true', help='Vérifier la mire numérotée')
     p.add_argument('--kms', help='Contrôleur DRM du Pi, par exemple /dev/dri/card1')
     a = p.parse_args()
+    if a.kms and (a.height,a.fps)!=(1080,60):
+        p.error('Le banc KMS dédié exige --height 1080 --fps 60. Pour les autres profils utiliser la station graphique.')
+    try:
+        profile(a.height,a.fps)
+    except ValueError as exc:
+        p.error(str(exc))
     if not 1 <= len(set(a.channels)) == len(a.channels) <= 2 or not 1 <= a.seconds <= 7200:
         p.error('Un ou deux canaux distincts et une durée de 1 à 7200 secondes')
     def terminate(*_):

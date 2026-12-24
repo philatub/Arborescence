@@ -1,0 +1,200 @@
+"""Optional NDI runtime. No SDK code or binaries distributed."""
+import ctypes as C
+from functools import lru_cache
+import os
+import re
+import subprocess
+import sys
+import threading
+import time
+from common import ROOT, P, I, native, profile
+from pi_media import capture_command
+
+S, B, L = C.c_char_p, C.c_bool, C.c_int64
+
+class Source(C.Structure):
+    _fields_ = [('name', S), ('url', S)]
+
+class Receiver(C.Structure):
+    _fields_ = [('source',Source),('color',I),('bandwidth',I),('fields',B),('name',S)]
+
+class Sender(C.Structure):
+    _fields_ = [('name',S),('groups',S),('clock_video',B),('clock_audio',B)]
+
+class Video(C.Structure):
+    _fields_ = [('width',I),('height',I),('format',I),('num',I),('den',I),
+                ('aspect',C.c_float),('scan',I),('tc',L),('data',P),('stride',I),
+                ('metadata',S),('pts',L)]
+
+def fourcc(code):
+    return int.from_bytes(code.encode('ascii'),'little')
+
+@lru_cache(maxsize=1)
+def runtime():
+    paths = (['/usr/local/lib/libndi.dylib'] if sys.platform=='darwin' else
+             [str(ROOT/'build/ndi/libndi.so.6'),'libndi.so.6'])
+    if os.getenv('ARBO_NDI_LIBRARY'):
+        paths=[os.environ['ARBO_NDI_LIBRARY']]
+    for path in paths:
+        try:
+            lib=C.CDLL(path)
+            for name, result, *args in [
+                ('initialize',B),('find_create_v2',P,P),('find_destroy',None,P),
+                ('find_wait_for_sources',B,P,I),
+                ('find_get_current_sources',C.POINTER(Source),P,C.POINTER(C.c_uint)),
+                ('recv_create_v3',P,C.POINTER(Receiver)),('recv_destroy',None,P),
+                ('recv_capture_v2',I,P,C.POINTER(Video),P,P,I),
+                ('recv_free_video_v2',None,P,C.POINTER(Video)),
+                ('send_create',P,C.POINTER(Sender)),('send_destroy',None,P),
+                ('send_get_no_connections',I,P,I),
+                ('send_send_video_v2',None,P,C.POINTER(Video))]:
+                setattr(lib,name,native(lib,'NDIlib_'+name,result,*args))
+            if lib.initialize():
+                return lib
+        except (OSError,AttributeError):
+            continue
+    raise RuntimeError('Bibliothèque NDI absente ou incompatible')
+
+def discover(seconds=2):
+    lib=runtime()
+    finder=lib.find_create_v2(None)
+    if not finder:
+        raise RuntimeError('Découverte NDI indisponible')
+    try:
+        until=time.monotonic()+seconds
+        while time.monotonic()<until:
+            lib.find_wait_for_sources(finder,150)
+        count=C.c_uint()
+        rows=lib.find_get_current_sources(finder,C.byref(count))
+        return [rows[i].name.decode() for i in range(count.value) if rows[i].name]
+    finally:
+        lib.find_destroy(finder)
+
+def check_frame(f):
+    if (not f.data or f.format not in (fourcc('BGRX'),fourcc('BGRA')) or
+        f.scan!=1 or not 16<=f.width<=3840 or not 16<=f.height<=2160 or
+        f.stride<f.width*4 or f.stride>65536 or f.den<=0 or not 0<f.num<=60*f.den or
+        ((f.width>1920 or f.height>1080) and f.num>30*f.den)):
+        raise ValueError('Flux NDI incompatible · vidéo progressive ≤ 1080p60 ou UHD 30')
+
+class Stream:
+    def __init__(self,value,deliver):
+        if not value.strip() or '\0' in value or len(value)>512:
+            raise ValueError('Choisir une source NDI')
+        self.name=value.encode()
+        self.deliver=deliver
+        self.stopped=threading.Event()
+
+    def stop(self):
+        self.stopped.set()
+
+    def run(self):
+        lib=runtime()
+        cfg=Receiver(Source(self.name,None),0,100,False,b'Arborescence')
+        rx=lib.recv_create_v3(C.byref(cfg))
+        if not rx:
+            raise RuntimeError('Récepteur NDI indisponible')
+        f=Video()
+        try:
+            last=time.monotonic()
+            while not self.stopped.is_set():
+                kind=lib.recv_capture_v2(rx,C.byref(f),None,None,150)
+                if kind==4 or time.monotonic()-last>10 and kind!=1:
+                    raise RuntimeError('Source NDI sans vidéo')
+                if kind!=1:
+                    continue
+                try:
+                    last=time.monotonic()
+                    check_frame(f)
+                    line=f.width*4
+                    size=line*f.height
+                    if f.stride==line:
+                        buf=(C.c_ubyte*size).from_address(f.data)
+                    else:
+                        buf=C.create_string_buffer(size)
+                        for y in range(f.height):
+                            C.memmove(C.addressof(buf)+line*y,f.data+f.stride*y,line)
+                    # Consumers must copy synchronously before free_video.
+                    self.deliver(buf,f.width,f.height,f.pts,f.num,f.den)
+                finally:
+                    lib.recv_free_video_v2(rx,C.byref(f))
+        finally:
+            lib.recv_destroy(rx)
+
+class Publisher:
+    def __init__(self,name):
+        self.lib=runtime()
+        self.cfg=Sender(name.encode(),None,False,False)
+        self.tx=self.lib.send_create(C.byref(self.cfg))
+        if not self.tx:
+            raise RuntimeError('Émetteur NDI indisponible')
+
+    def connected(self,ms=0):
+        return self.lib.send_get_no_connections(self.tx,ms)>0
+
+    def send(self,buf,w,h,fps,fmt='I420'):
+        if fmt not in ('I420','BGRX') or len(buf)<w*h*(3 if fmt=='I420' else 8)//2:
+            raise ValueError('Tampon NDI invalide')
+        f=Video(w,h,fourcc(fmt),fps,1,w/h,1,2**63-1,C.addressof(buf),
+                w if fmt=='I420' else w*4,None,0)
+        self.lib.send_send_video_v2(self.tx,C.byref(f))
+
+    def close(self):
+        if self.tx:
+            self.lib.send_destroy(self.tx)
+            self.tx=None
+
+class Camera:
+    def __init__(self,device,w,h,fps,name,notify):
+        if profile(h,fps)[0]!=w or not re.fullmatch(r'[\w .-]{1,26}',name):
+            raise ValueError('Nom ou profil NDI invalide')
+        self.command=capture_command(device,w,h,fps)
+        self.w,self.h,self.fps=w,h,fps
+        self.name,self.notify=name,notify
+        self.stopped=threading.Event()
+        self.process=None
+
+    def stop(self):
+        self.stopped.set()
+        proc=self.process
+        if proc and proc.poll() is None:
+            proc.kill()
+
+    def run(self):
+        raw=C.create_string_buffer(self.w*self.h*3//2)
+        pub=Publisher(self.name)
+        try:
+            while not self.stopped.is_set():
+                self.notify('NDI en attente · '+self.name)
+                while not pub.connected(150):
+                    if self.stopped.wait(.05):
+                        return
+                if self.stopped.is_set():
+                    break
+                self.notify('Caméra active · NDI')
+                start,count=time.monotonic(),0
+                self.process=subprocess.Popen(self.command,stdout=subprocess.PIPE)
+                try:
+                    while not self.stopped.is_set() and pub.connected():
+                        if self.process.stdout.readinto(memoryview(raw).cast('B'))!=len(raw):
+                            raise RuntimeError('Capture interrompue · vérifier le format')
+                        pub.send(raw,self.w,self.h,self.fps)
+                        count+=1
+                        delta=time.monotonic()-start
+                        if delta>=2:
+                            self.notify(f'NDI · {count/delta:.1f} i/s · {self.w} × {self.h}')
+                            start,count=time.monotonic(),0
+                finally:
+                    self.process.kill()
+                    self.process.stdout.close()
+                    self.process.wait()
+                    self.process=None
+        finally:
+            pub.close()
+
+if __name__=='__main__':
+    import json
+    try:
+        print(json.dumps(discover()))
+    except RuntimeError as err:
+        sys.exit(str(err))

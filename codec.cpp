@@ -8,6 +8,16 @@ extern "C" VMX_INSTANCE *ar_new(int w, int h, int threads) {
     if (v) VMX_SetThreads(v,threads);
     return v;
 }
+extern "C" VMX_INSTANCE *ar_sd(int w, int h, int threads) {
+    auto *v = VMX_Create({w,h}, VMX_PROFILE_OMT_SQ, VMX_COLORSPACE_BT601);
+    if (v) VMX_SetThreads(v,threads);
+    return v;
+}
+extern "C" int ar_encode420(VMX_INSTANCE *v, BYTE *y, int w, int h, BYTE *packet, int capacity) {
+    BYTE *u = y + w*h, *cr = u + w*h/4;
+    if (VMX_EncodeYV12(v,y,w,u,w/2,cr,w/2,0) != VMX_ERR_OK) return 0;
+    return VMX_SaveTo(v,packet,capacity);
+}
 extern "C" int ar_encode(VMX_INSTANCE *v, BYTE *pixels, int stride, BYTE *packet, int capacity) {
     if (VMX_EncodeBGRX(v,pixels,stride,0) != VMX_ERR_OK) return 0;
     return VMX_SaveTo(v,packet,capacity);

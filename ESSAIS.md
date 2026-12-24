@@ -13,13 +13,51 @@ Exécution de `python3 tests/loop.py --syphon --detail --seconds 60`. Deux mires
 
 3 600 paires disponibles à l’échéance, aucun maintien. Retard maximal du réveil logiciel de 8,314 ms. Le temps de décodage inclut le chargement du bloc VMX et la conversion en pixels sur le Mac. La mesure exclut le transfert HDMI, la latence optique et toute liaison Ethernet physique.
 
-Sur le même Mac, le récepteur indépendant libomt v1.0.0.19 a décodé et vérifié 120 images consécutives du banc privé. Le test OSC a contrôlé les pixels après sélection de la mire, passage au noir, retour au fichier et reconnexion. Le fichier objet du module KMS a été compilé pour Linux ARM64 avec les en-têtes libdrm 2.4.114. Reste à réaliser l’édition de liens et l’essai sur carte. Aucun résultat de performance sur Pi ou sur huit sorties à ce stade.
+Sur le même Mac, le récepteur indépendant libomt v1.0.0.19 a décodé et vérifié 120 images consécutives du banc privé. Le test OSC a contrôlé les pixels après sélection de la mire, passage au noir, retour au fichier et reconnexion. Le fichier objet du module KMS a été compilé pour Linux ARM64 avec les en-têtes libdrm 2.4.114. Reste à réaliser l’édition de liens et l’essai sur carte. Les huit sorties simultanées restent à tester.
+
+## Réception OMT et NDI sur Mac M4
+
+Essai local de 15 s par configuration en 1 920 × 1 080 à 30 i/s. La mire détaillée animée alimente les deux émetteurs. Le récepteur produit du BGRX en mémoire. La colonne CPU mesure le temps processeur du seul processus récepteur divisé par la durée écoulée. La dernière colonne indique le 95ᵉ centile des intervalles entre deux images décodées sur chaque voie. Cet intervalle ne mesure pas la latence de bout en bout.
+
+| Protocole | Voies | Images par voie | Cadence par voie (i/s) | CPU (cœurs) | Intervalle P95 (ms) |
+| --- | ---: | --- | --- | ---: | --- |
+| OMT | 1 | 450 | 29,99 | 0,162 | 39,20 |
+| NDI | 1 | 450 | 29,98 | 0,161 | 38,42 |
+| OMT | 2 | 450 et 450 | 29,98 et 29,98 | 0,319 | 36,24 et 37,67 |
+| NDI | 2 | 450 et 451 | 29,99 et 30,06 | 0,281 | 37,49 et 37,53 |
+
+Les deux protocoles atteignent la cadence cible sur ce Mac. La fenêtre de mesure dure de 15,00 à 15,01 s et ses bornes peuvent inclure une image supplémentaire. Un seul passage, sans écran ni réseau physique, ne suffit pas à établir un avantage durable ni à prévoir les performances du Pi.
+
+Pour reproduire, exécuter `python3 tests/compare.py local OMT --count 1` puis remplacer OMT par NDI et répéter avec `--count 2`. Les mires NDI sont annoncées sur le réseau. Utiliser un réseau de test. Pour comparer sur un Pi, lancer les commandes suivantes séparément par protocole. Remplacer les adresses d’exemple et relever les limitations électriques et thermiques en parallèle. Le débit `eth0_Mbps` comprend tout le trafic entrant sur cette interface.
+
+```sh
+# Mac, puis Pi pendant l’émission OMT
+python3 tests/lan.py 192.0.2.10 192.0.2.20 --seconds 60
+python3 tests/compare.py measure OMT --host 192.0.2.10 --count 2
+
+# Mac, puis Pi pendant l’émission NDI
+python3 tests/compare.py publish NDI --count 2 --seconds 60
+python3 tests/compare.py measure NDI --count 2
+```
+
+## Contrôles fonctionnels supplémentaires sur le Mac
+
+- La boucle privée Syphon vers OMT en 2160p30 a vérifié 150 images numérotées en 5 s, sans erreur, maintien ni retard. Ce contrôle court en mémoire ne qualifie pas un Pi en UHD.
+- `python3 tests/ndi_loop.py` a contrôlé la dominante de couleur sur 20 images I420 puis 20 images BGRX. La source est une mire synthétique.
+- Avec PyQt5 hors écran, `python3 tests/mixed.py` a présenté une mire OMT en fenêtre et une mire NDI en plein écran virtuel. Le dernier relevé indiquait 29,9 i/s soumises pour chaque voie. Les deux réceptions se sont arrêtées et le contrôle de cadence a limité le 2160p à 30 i/s. La découverte peut demander une actualisation.
+- Les deux essais NDI annoncent une mire temporaire sur le réseau. Ils n’ouvrent aucune caméra.
+
+## Première série sur Pi 4, système 32 bits
+
+Pi 4 de 4 Go sous Bullseye armhf, noyau 64 bits. Mac en Wi-Fi et Pi relié en Ethernet Gigabit. Mire OMT détaillée en 1080p30 pendant 15 s. Avec quatre fils de décodage, une voie a fourni 447 images, soit 29,8 i/s à 103,31 Mbit/s utiles. Avec deux fils par voie, les deux flux ont fourni 219 et 220 images, soit environ 14,6 i/s chacun. Dans les deux essais, aucune des 450 échéances de présentation n’a été tenue. Contrôler l’écart des horloges et le délai réseau en Ethernet avant d’interpréter les retards.
+
+La caméra CSI IMX477 a fourni 151 images décodées en boucle locale OMT à 16,65 i/s, encodage et décodage simultanés sur le Pi. Ce chiffre ne caractérise pas l’émission seule. Un épisode de sous-tension a été enregistré avant le redémarrage. Après mise à jour et redémarrage, le dernier contrôle indiquait 51,1 °C et `throttled=0x0`. Aucun essai HDMI physique réalisé sur cette configuration.
 
 ## Synchronisation
 
-La passerelle attribue une date commune aux créneaux de 1/60 s à partir de l’heure Unix. Les horodatages OMT utilisent des unités de 100 ns calculées par division entière depuis le numéro absolu. Le récepteur attend par défaut quatre images, soit 66,67 ms avant la demande de présentation. Cette réserve réglable par `--delay` absorbe une partie des fluctuations. La latence totale inclut aussi l’âge de la texture, le prochain rafraîchissement et le traitement du projecteur.
+La passerelle attribue une date commune à chaque image selon la cadence choisie à partir de l’heure Unix. Les horodatages OMT utilisent des unités de 100 ns calculées par division entière depuis le numéro absolu. Le récepteur attend par défaut quatre images, soit 133,33 ms à 30 i/s ou 66,67 ms à 60 i/s avant la demande de présentation. Cette réserve réglable par `--delay` absorbe une partie des fluctuations. La latence totale inclut aussi l’âge de la texture, le prochain rafraîchissement et le traitement du projecteur.
 
-Sur un Pi en double sortie, les deux images doivent porter le même numéro. En cas de retard sur une voie, la paire précédente reste affichée. Les images périmées sont éliminées. Le module KMS écrit les tampons arrière puis demande une bascule atomique des deux plans primaires à la verticale, sans option asynchrone. Les deux sorties gardent leurs propres instants de rafraîchissement. Les compteurs de balayage sont observés après chaque bascule. Le programme tente de restituer les plans initiaux à l’arrêt normal, par Ctrl-C ou SIGTERM.
+Dans le banc KMS à deux sorties, les deux images doivent porter le même numéro. En cas de retard sur une voie, la paire précédente reste affichée. Les images périmées sont éliminées. Le module KMS écrit les tampons arrière puis demande une bascule atomique des deux plans primaires à la verticale, sans option asynchrone. Les deux sorties gardent leurs propres instants de rafraîchissement. Les compteurs de balayage sont observés après chaque bascule. Le programme tente de restituer les plans initiaux à l’arrêt normal, par Ctrl-C ou SIGTERM.
 
 Entre plusieurs Pi, la date cible est commune mais chaque Pi décide localement de maintenir sa dernière paire. Il n’y a pas de verrouillage matériel des balayages (genlock), de décision de maintien partagée entre boîtiers ni de garantie sur la phase optique. Les textures Syphon entrantes peuvent aussi avoir été produites à des instants différents. Pour un panoramique raccordé, préférer des vues issues du même rendu et mesurer les écarts aux raccords.
 
@@ -28,13 +66,13 @@ Entre plusieurs Pi, la date cible est commune mais chaque Pi décide localement 
 1. Relier le Mac et le Pi en Ethernet sur un réseau de test. Vérifier 1 000 Mbit/s sur le Pi, l’alimentation et le refroidissement, la mémoire et le système 64 bits. Relever `bash pi/diagnostic.sh` avant et après. Configurer une horloge commune, contrôler l’écart réel avec la référence et viser moins de 1 ms. Le rejet logiciel au-delà d’une seconde sert uniquement à repérer une grosse erreur.
 2. Suivre le [démarrage rapide](README.md#essai-ethernet). Commencer avec un seul canal, puis deux, sans HDMI. Tester `--threads 1` et `--threads 2` pour deux voies simultanées. Relever le débit, la charge des quatre cœurs, la température, le bridage éventuel et les pertes. La capacité de décodage H.264 ou HEVC ne préjuge pas du débit VMX logiciel.
 3. En console, arrêter les autres lecteurs et vérifier les modes actifs avec `modetest -M vc4 -p`. Identifier le contrôleur KMS grâce aux chemins `/sys/class/drm/card*-HDMI-A-*/status`. Avec un écran, activer un seul HDMI. Avec deux, vérifier deux contrôleurs de balayage distincts. Le module exige 1 920 × 1 080 progressif à 60 Hz exacts sur chaque sortie, déjà actifs. Il refuse le 59,94 Hz, le clonage sur un seul contrôleur et les conflits d’accès. Voir la [documentation Raspberry Pi](https://www.raspberrypi.com/documentation/computers/configuration.html) pour les modes HDMI.
-4. Compiler puis essayer chaque configuration séparément. Adapter `card1` au diagnostic. Le programme prend temporairement les sorties de la console. Lancer depuis SSH pour garder le contrôle et éviter de masquer les résultats.
+4. Pour ce banc KMS uniquement, ajouter `"fps": 60` dans chaque sortie de la session sur le Mac, redémarrer les émetteurs puis compiler et essayer chaque configuration séparément. Adapter `card1` au diagnostic. Le programme prend temporairement les sorties de la console. Lancer depuis SSH pour garder le contrôle et éviter de masquer les résultats.
 
 ```sh
 bash pi/build-kms.sh
-python3 receiver.py 192.0.2.10 1 --check --seconds 60 --kms /dev/dri/card1
+python3 receiver.py 192.0.2.10 1 --check --seconds 60 --fps 60 --kms /dev/dri/card1
 # Après raccordement et activation des deux écrans
-python3 receiver.py 192.0.2.10 1 2 --check --seconds 60 --kms /dev/dri/card1
+python3 receiver.py 192.0.2.10 1 2 --check --seconds 60 --fps 60 --kms /dev/dri/card1
 ```
 
 5. Passer à 30 minutes puis deux heures seulement après les essais courts. Viser 108 000 puis 432 000 groupes, zéro `holds` (paire manquante), `gaps` (trou de numérotation), `wrong_code` (mauvais pixels), `queue_full` et `vblank_skips` (intervalles sans bascule observés). Les commandes retournent 1 en cas d’anomalie surveillée. Surveiller aussi `late`, `max_wake_ms`, la dérive de l’horloge et la température. Comparer à une scène de spectacle représentative sans `--check`. Un arrêt réseau prolongé met fin à l’essai. Rétablir la liaison puis relancer.

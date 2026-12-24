@@ -1,0 +1,540 @@
+#!/usr/bin/env python3
+"""Arborescence · Qt5 console and SSH control for Raspberry Pi OS."""
+import argparse
+import ndi_media
+import ctypes as C
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import threading
+import time
+from collections import deque
+from PyQt5 import QtCore as Q, QtGui as G, QtWidgets as W
+from common import ROOT, index, stamp, profile
+from pi_media import Camera, Stream, cameras, interfaces, endpoint
+
+STYLE = """
+QWidget { background:#15191f; color:#f0f3f8; font:14px 'DejaVu Sans'; }
+QGroupBox { background:#1e242c; border:1px solid #36414a; border-radius:12px;
+ margin-top:14px; padding:22px 10px 8px; font-weight:bold; }
+QGroupBox::title { subcontrol-origin:margin; left:14px; top:5px; color:#71e1cf; }
+QLabel,QCheckBox { background:transparent; }
+QLineEdit,QComboBox { background:#0f1318; padding:7px; border:1px solid #4a5863; border-radius:5px; }
+QPushButton { background:#335056; border:1px solid #4f777c; border-radius:6px; padding:8px 14px; }
+QPushButton:hover { background:#40686d; }
+QPushButton:checked { background:#a83c36; color:white; }
+QPushButton:disabled { background:#282f36; color:#93a1ae; }
+QPushButton:focus,QComboBox:focus,QLineEdit:focus { border:1px solid #8ceadc; }
+"""
+def displays():
+    return [] if os.environ.get('ARBO_NO_SCREEN') else W.QApplication.screens()
+
+
+def combo(items):
+    box = W.QComboBox()
+    box.addItems(items)
+    box.setSizeAdjustPolicy(W.QComboBox.AdjustToMinimumContentsLengthWithIcon)
+    box.setMinimumContentsLength(5)
+    return box
+
+
+def telemetry():
+    data = {}
+    try:
+        data['temp'] = int(Path('/sys/class/thermal/thermal_zone0/temp').read_text())/1000
+        data['mhz'] = int(Path('/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq').read_text())//1000
+        data['flags'] = int(subprocess.check_output(['vcgencmd','get_throttled'],text=True,
+                                                   timeout=1).split('=')[1],16)
+    except (OSError,ValueError,subprocess.SubprocessError,IndexError):
+        pass
+    return data
+
+
+class Output(W.QWidget):
+    stopped = Q.pyqtSignal()
+    def __init__(self, number, screen, full):
+        super().__init__()
+        self.setWindowTitle(f'Arborescence · Sortie {number}')
+        self.setStyleSheet('background:black')
+        self.image = G.QImage()
+        self.resize(640,360)
+        self.winId()
+        self.windowHandle().setScreen(screen)
+        self.move(screen.availableGeometry().center()-self.rect().center())
+        self.showFullScreen() if full else self.show()
+
+    def paintEvent(self, event):
+        p = G.QPainter(self)
+        p.fillRect(self.rect(), Q.Qt.black)
+        if not self.image.isNull():
+            size=self.image.size().scaled(self.size(),Q.Qt.KeepAspectRatio)
+            box=Q.QRect(Q.QPoint(0,0),size)
+            box.moveCenter(self.rect().center())
+            p.drawImage(box,self.image)
+
+    def keyPressEvent(self,event):
+        if event.key()==Q.Qt.Key_Escape:
+            self.close()
+        elif event.key()==Q.Qt.Key_F:
+            self.showNormal() if self.isFullScreen() else self.showFullScreen()
+
+    def closeEvent(self,event):
+        self.stopped.emit()
+        super().closeEvent(event)
+
+
+class Job(Q.QObject):
+    # The worker may finish while another request is arriving. Keep a single owner.
+    done = Q.pyqtSignal(str)
+    note = Q.pyqtSignal(str)
+    def __init__(self, worker, parent):
+        super().__init__(parent)
+        self.worker = worker
+        self.thread = threading.Thread(target=self.run,daemon=True)
+
+    def run(self):
+        message = 'Arrêté'
+        try:
+            self.worker.run()
+        except Exception as exc:
+            if not self.worker.stopped.is_set():
+                message = 'Erreur · '+(str(exc) or 'Connexion fermée')
+        self.done.emit(message)
+
+
+class Lane(W.QGroupBox):
+    def __init__(self, number):
+        super().__init__('RECEIVE   /   '+str(number) if number else 'SEND   /   Caméra')
+        self.n = number
+        self.job = self.output = None
+        self.pending = deque(maxlen=6)
+        self.timer = Q.QTimer(self)
+        self.timer.timeout.connect(self.present)
+        self.timer.setTimerType(Q.Qt.PreciseTimer)
+        self.source = combo([])
+        self.source.setAccessibleName('Source vidéo')
+        self.protocol = combo(['OMT','NDI'])
+        self.protocol.setAccessibleName('Protocole vidéo')
+        self.omt,self.ndi={},[]
+        self.screen = combo([])
+        self.toggle = W.QPushButton('Recevoir' if number else 'Émettre')
+        self.toggle.setCheckable(True)
+        self.toggle.clicked.connect(self.action)
+        self.state = W.QLabel('Arrêté')
+        self.state.setWordWrap(True)
+        self.state.setStyleSheet('color:#adbcc9')
+        grid = W.QGridLayout(self)
+        grid.setHorizontalSpacing(10)
+        grid.setColumnStretch(0,4)
+        grid.setColumnStretch(1,2)
+        grid.setColumnStretch(2,2)
+        if number:
+            self.source.setEditable(True)
+            self.source.lineEdit().setPlaceholderText('Adresse:port')
+            self.mode = combo(['Fenêtre','Plein écran'])
+            grid.addWidget(self.mode,1,2)
+            self.sync = W.QCheckBox('Suivre l’horloge Arborescence · 4 images')
+            grid.addWidget(self.sync,2,0,1,2)
+        else:
+            self.mode = combo(['1920 × 1080','1280 × 720','640 × 480','3840 × 2160'])
+            self.rate = combo(['30','25','24','50','60'])
+            self.mode.currentIndexChanged.connect(self.limit_rate)
+            self.name = W.QLineEdit('Caméra Pi')
+            self.name.setMaxLength(26)
+            grid.addWidget(self.mode,1,2)
+            grid.addWidget(self.rate,2,2)
+            grid.addWidget(self.name,2,0)
+            self.port=W.QLabel('TCP 6510 · i/s →')
+            grid.addWidget(self.port,2,1)
+        for i,title in enumerate(['Source','Écran du bureau','Affichage'] if number else
+                                 ['Caméra','Interface réseau','Définition']):
+            grid.addWidget(W.QLabel(title),0,i)
+        selection=W.QHBoxLayout()
+        selection.setSpacing(6)
+        selection.addWidget(self.protocol)
+        selection.addWidget(self.source,1)
+        grid.addLayout(selection,1,0)
+        self.protocol.currentIndexChanged.connect(self.protocol_changed)
+        grid.addWidget(self.screen,1,1)
+        grid.addWidget(self.toggle,1,3)
+        grid.addWidget(self.state,3,0,1,4)
+        self.frames = self.dropped = 0
+
+    def protocol_changed(self):
+        ndi=self.protocol.currentIndex()==1
+        if self.n:
+            self.sync.setEnabled(not ndi)
+            if ndi:
+                self.sync.setChecked(False)
+            self.source.lineEdit().setPlaceholderText('Nom NDI complet' if ndi else 'adresse:port')
+            self.fill_sources()
+        else:
+            self.screen.setEnabled(not ndi)
+            self.port.setText('NDI · i/s →' if ndi else 'TCP 6510 · i/s →')
+            self.screen.setToolTip('Choix automatique par NDI' if ndi else '')
+
+    def fill_sources(self,keep=False):
+        if self.job:
+            return
+        old=self.source.currentText() if keep else ''
+        self.source.clear()
+        if self.protocol.currentIndex():
+            for name in self.ndi:
+                self.source.addItem(name,name)
+        else:
+            for addr,label in self.omt.items():
+                self.source.addItem(label+' · '+addr,addr)
+        if old:
+            idx=self.source.findText(old)
+            if idx>=0:
+                self.source.setCurrentIndex(idx)
+            elif ' · ' not in old:
+                self.source.setEditText(old)
+        elif self.source.count():
+            self.source.setCurrentIndex(min(self.n-1,self.source.count()-1))
+
+    def limit_rate(self, idx):
+        if idx==3 and int(self.rate.currentText())>30:
+            self.rate.setCurrentIndex(0)
+        for i in (3,4):
+            self.rate.model().item(i).setEnabled(idx!=3)
+
+    def receive(self,buf,w,h,pts,num,den):
+        if self.clocked:
+            pos = index(pts,num)
+            if den!=1 or num not in (24,25,30,50,60) or stamp(pos,num)!=pts or abs(time.time_ns()-100*pts)>1_000_000_000:
+                raise ValueError('Horloge incompatible. Désactiver le suivi ou recaler le Pi.')
+        else:
+            pos = 0
+        # The decoder reuses its buffer immediately. One detached copy per frame.
+        img = G.QImage(C.addressof(buf),w,h,4*w,G.QImage.Format_RGB32).copy()
+        if len(self.pending)==self.pending.maxlen:
+            self.dropped+=1
+        self.pending.append(((pos+4)*10**9//num if self.clocked else 0,img))
+
+    def present(self):
+        if not self.output:
+            return
+        target = time.time_ns()
+        item = None
+        while self.pending and self.pending[0][0]<=target:
+            if item is not None:
+                self.dropped+=1
+            item=self.pending.popleft()
+        if item:
+            self.output.image=item[1]
+            self.output.update()
+            self.frames+=1
+        elapsed=time.monotonic()-self.since
+        if elapsed>=2:
+            self.state.setText(f'{self.frames/elapsed:.1f} i/s soumises · {self.dropped} remplacées')
+            self.frames=self.dropped=0
+            self.since=time.monotonic()
+
+    def action(self, enable):
+        if not enable:
+            self.stop()
+            return
+        if self.job:
+            return
+        try:
+            if self.n:
+                value=self.source.currentText()
+                if value==self.source.itemText(self.source.currentIndex()):
+                    value=self.source.currentData() or value
+                worker=(ndi_media.Stream if self.protocol.currentIndex() else Stream)(value,self.receive)
+                sid=self.screen.currentIndex()
+                screens=displays()
+                if not 0<=sid<len(screens):
+                    raise ValueError('Aucun écran actif')
+                self.clocked=self.sync.isChecked()
+                self.output=Output(self.n,screens[sid],self.mode.currentIndex()==1)
+                self.output.stopped.connect(self.stop)
+                self.since=time.monotonic()
+                self.frames=self.dropped=0
+                self.timer.start(5)
+            else:
+                ndi=self.protocol.currentIndex()==1
+                if not self.source.currentData() or (not ndi and not self.screen.currentData()):
+                    raise ValueError('Choisir la caméra et, en OMT, son interface réseau')
+                w,h=map(int,self.mode.currentText().split(' × '))
+                args=(self.source.currentData(),w,h,int(self.rate.currentText()),
+                      self.name.text().strip(),lambda text:self.job.note.emit(text))
+                worker=ndi_media.Camera(*args) if ndi else Camera(self.screen.currentData(),6510,*args)
+            self.job=Job(worker,self)
+            self.job.done.connect(self.finish)
+            self.job.note.connect(self.state.setText)
+            self.toggle.setText('Arrêter')
+            self.toggle.setChecked(True)
+            self.state.setText('Connexion…')
+            self.controls(False)
+            self.job.thread.start()
+        except Exception as e:
+            self.finish('Erreur · '+str(e))
+
+    def controls(self,on):
+        for widget in [self.protocol,self.source,self.screen,self.mode]+([self.sync] if self.n else [self.name,self.rate]):
+            widget.setEnabled(on)
+        if on and self.protocol.currentIndex():
+            (self.sync if self.n else self.screen).setEnabled(False)
+
+    def stop(self):
+        self.timer.stop()
+        if self.job:
+            self.toggle.setEnabled(False)
+            self.job.worker.stop()
+
+    def finish(self,msg):
+        self.timer.stop()
+        if self.output:
+            self.output.stopped.disconnect()
+            self.output.close()
+            self.output.deleteLater()
+            self.output=None
+        if self.job:
+            self.job.deleteLater()
+        self.job=None
+        self.pending.clear()
+        self.toggle.setEnabled(True)
+        self.toggle.setChecked(False)
+        self.toggle.setText('Recevoir' if self.n else 'Émettre')
+        self.controls(True)
+        self.state.setText(msg)
+
+
+def setup():
+    return dict(cameras=cameras(),interfaces=interfaces())
+
+
+class Console(W.QWidget):
+    request = Q.pyqtSignal(dict)
+
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle('Arborescence · Vidéo sur IP')
+        self.resize(880,700)
+        self.setStyleSheet(STYLE)
+        layout=W.QVBoxLayout(self)
+        layout.setContentsMargins(22,16,22,14)
+        top=W.QHBoxLayout()
+        title=W.QLabel('Arborescence')
+        title.setStyleSheet('font-size:25px; font-weight:bold')
+        top.addWidget(title)
+        top.addStretch()
+        self.health=W.QLabel()
+        top.addWidget(self.health)
+        layout.addLayout(top)
+        bar=W.QHBoxLayout()
+        self.summary=W.QLabel('Recherche des sources…')
+        bar.addWidget(self.summary)
+        bar.addStretch()
+        self.scan=W.QPushButton('Actualiser les sources')
+        self.scan.clicked.connect(self.refresh)
+        bar.addWidget(self.scan)
+        layout.addLayout(bar)
+        self.lanes=[Lane(i) for i in [1,2,0]]
+        for lane in self.lanes:
+            layout.addWidget(lane)
+        footer=W.QLabel('F   Fenêtre / plein écran      Échap   Fermer la sortie      ·      Caméra inactive avant abonnement')
+        footer.setStyleSheet('font-size:12px;color:#aab8c5')
+        layout.addWidget(footer)
+        self.info={}
+        self.sources={}
+        self.ndi=[]
+        self.ndi_ready=False
+        self.request.connect(self.command)
+        self.ticker=Q.QTimer(self)
+        self.ticker.timeout.connect(self.update_health)
+        self.ticker.start(3000)
+        self.update_health()
+        self.resources=Q.QProcess(self)
+        self.discovery=Q.QProcess(self)
+        self.ndi_scan=Q.QProcess(self)
+        self.ndi_scan.finished.connect(self.ndi_done)
+        self.resources.finished.connect(self.resources_ready)
+        self.discovery.finished.connect(self.discovery_ready)
+        self.refresh()
+
+    def update_health(self):
+        self.info=telemetry()
+        text=f"{self.info.get('temp','—')} °C    {self.info.get('mhz','—')} MHz"
+        flags=self.info.get('flags')
+        if flags is None:
+            text+='   Alimentation inconnue'
+        elif flags&15:
+            text+='   '+('Sous-tension' if flags&1 else 'Limitation active')
+        elif flags>>16:
+            text+='   Incident passé'
+        self.health.setText(text)
+        self.health.setStyleSheet('color:#ffaa78' if flags and flags&15 else 'color:#a8e8d9')
+
+    def refresh(self):
+        self.scan.setEnabled(False)
+        self.summary.setText('Recherche des sources OMT et NDI…')
+        self.scanning={'OMT','NDI'}
+        self.ndi_scan.start(sys.executable,[str(ROOT/'ndi_media.py')])
+        for i,lane in enumerate(self.lanes[:2]):
+            if not lane.job:
+                lane.screen.clear()
+                lane.screen.addItems([f'{n+1} · {s.name()}' for n,s in enumerate(displays())])
+                lane.screen.setCurrentIndex(min(i,lane.screen.count()-1))
+        if not self.lanes[2].job:
+            self.resources.start(sys.executable,[str(ROOT/'pi_app.py'),'--devices'])
+        self.discovery.start(sys.executable,[str(ROOT/'pi_media.py')])
+
+    def resources_ready(self,code,*_):
+        lane=self.lanes[2]
+        if lane.job:
+            return
+        if code:
+            lane.state.setText('Détection indisponible · vérifier v4l2-ctl')
+            return
+        d=json.loads(bytes(self.resources.readAllStandardOutput()))
+        lane.source.clear()
+        lane.screen.clear()
+        for key,label in d['cameras'].items():
+            lane.source.addItem(label,key)
+        for ip,nic in d['interfaces']:
+            lane.screen.addItem(nic+' · '+ip,ip)
+        lane.state.setText('Prêt · émission sur demande' if lane.source.count() else 'Aucune caméra détectée')
+
+    def discovery_ready(self,code,*_):
+        self.sources={} if code else json.loads(bytes(self.discovery.readAllStandardOutput()) or b'{}')
+        self.omt_ready=not code
+        self.scanning.discard('OMT')
+        self.finish_scan()
+
+    def ndi_done(self,code,*_):
+        self.ndi=[] if code else json.loads(bytes(self.ndi_scan.readAllStandardOutput()) or b'[]')
+        self.ndi_ready=not code
+        self.scanning.discard('NDI')
+        self.finish_scan()
+
+    def finish_scan(self):
+        if self.scanning:
+            return
+        self.scan.setEnabled(True)
+        for lane in self.lanes[:2]:
+            lane.omt,lane.ndi=self.sources,self.ndi
+            lane.fill_sources(keep=True)
+        omt=f'{len(self.sources)} source(s) OMT' if self.omt_ready else 'OMT · adresse manuelle'
+        ndi=f'{len(self.ndi)} source(s) NDI' if self.ndi_ready else 'NDI · bibliothèque indisponible'
+        self.summary.setText(omt+'   /   '+ndi)
+
+    def command(self,d):
+        # The SSH side accepts only structured commands. No shell is involved.
+        try:
+            op=d['op']
+            if op=='quit':
+                self.close()
+                return
+            if op=='refresh' and self.scan.isEnabled():
+                self.refresh()
+            if op in ('receive','stop','send'):
+                idx=int(d.get('lane',3))-1
+                if idx not in (0,1,2):
+                    raise ValueError('Sortie inconnue')
+                lane=self.lanes[idx]
+                if op=='stop':
+                    lane.stop()
+                elif lane.job:
+                    raise ValueError('Arrêter la voie avant de la modifier')
+                elif op=='receive' and idx<2:
+                    proto=['OMT','NDI'].index(d.get('protocol','OMT'))
+                    if not proto:
+                        endpoint(d['address'])
+                    elif not self.ndi_ready:
+                        raise ValueError('NDI indisponible')
+                    lane.protocol.setCurrentIndex(proto)
+                    screen=int(d['screen'])
+                    if not 0<=screen<lane.screen.count():
+                        raise ValueError('Écran absent')
+                    lane.source.setEditText(d['address'])
+                    lane.mode.setCurrentIndex(int(bool(d['full'])))
+                    lane.screen.setCurrentIndex(screen)
+                    lane.sync.setChecked(not proto and bool(d.get('sync')))
+                    lane.action(True)
+                elif op=='send' and idx==2:
+                    proto=['OMT','NDI'].index(d.get('protocol','OMT'))
+                    if proto and not self.ndi_ready:
+                        raise ValueError('NDI indisponible')
+                    profile(d['height'],d['fps'])
+                    lane.protocol.setCurrentIndex(proto)
+                    for widget,key in [(lane.source,'camera'),(lane.screen,'ip')][:1 if proto else 2]:
+                        j=widget.findData(d[key])
+                        if j<0:
+                            raise ValueError('Caméra ou interface absente')
+                        widget.setCurrentIndex(j)
+                    lane.mode.setCurrentIndex([1080,720,480,2160].index(d['height']))
+                    lane.rate.setCurrentIndex([30,25,24,50,60].index(d['fps']))
+                    lane.action(True)
+                else:
+                    raise ValueError('Commande invalide')
+            self.report()
+        except (ValueError,TypeError,KeyError) as exc:
+            self.report(str(exc))
+
+    def report(self,error=''):
+        tx=self.lanes[2]
+        d=dict(health=self.health.text(),error=error,sources=self.sources,ndi=self.ndi,ndiReady=self.ndi_ready,
+               screens=[s.name() for s in displays()],
+               cameras={tx.source.itemData(i):tx.source.itemText(i) for i in range(tx.source.count())},
+               interfaces=[tx.screen.itemData(i) for i in range(tx.screen.count())],
+               lanes=[dict(active=bool(lane.job),state=lane.state.text()) for lane in self.lanes])
+        print(json.dumps(d),flush=True)
+
+    def listen(self):
+        try:
+            for line in sys.stdin:
+                try:
+                    d=json.loads(line)
+                    if isinstance(d,dict):
+                        if d.get("op") == "quit":
+                            break
+                        self.request.emit(d)
+                except ValueError:
+                    pass
+        finally:
+            self.request.emit({'op':'quit'})
+
+    def closeEvent(self,event):
+        for lane in self.lanes:
+            lane.stop()
+        for lane in self.lanes:
+            if lane.job:
+                lane.job.thread.join(timeout=5)
+        for proc in (self.discovery,self.ndi_scan,self.resources):
+            if proc.state()!=Q.QProcess.NotRunning:
+                proc.kill()
+                proc.waitForFinished(1000)
+        event.accept()
+        W.QApplication.quit()
+
+
+if __name__=='__main__':
+    p=argparse.ArgumentParser()
+    p.add_argument('--devices',action='store_true')
+    p.add_argument('--stdio',action='store_true')
+    p.add_argument('--snapshot')
+    args=p.parse_args()
+    if args.devices:
+        print(json.dumps(setup()))
+        sys.exit()
+    app=W.QApplication([sys.argv[0]])
+    ui=Console()
+    signal.signal(signal.SIGTERM,lambda *_:ui.close())
+    signal.signal(signal.SIGINT,lambda *_:ui.close())
+    if args.stdio:
+        app.setQuitOnLastWindowClosed(False)
+        threading.Thread(target=ui.listen,daemon=True).start()
+    else:
+        ui.show()
+    if args.snapshot:
+        def save():
+            ui.grab().save(args.snapshot)
+            ui.close()
+        Q.QTimer.singleShot(4500,save)
+    sys.exit(app.exec_())

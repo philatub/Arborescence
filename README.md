@@ -2,7 +2,11 @@
 
 Prototype libre de vidéoprojection distribuée. Un Mac publie des images indépendantes en OMT. Un Raspberry Pi reçoit une ou deux voies en Ethernet et les présente en HDMI. L’objectif final est de desservir huit projecteurs en 1 920 × 1 080 progressif à 60,000 images/s, en SDR BT.709.
 
-**Premier essai sur Raspberry Pi 4 en attente.** Le banc Mac fonctionne en boucle locale. Il reste à qualifier le décodage, les sorties HDMI et le décalage entre projecteurs sur le matériel réel. [Mesures et protocole](ESSAIS.md).
+**Le prototype démarre en 1080p30.** Les premiers essais du Pi 4 sous Bullseye 32 bits ont montré les limites du double décodage OMT. La qualification sous système 64 bits, les sorties HDMI et le décalage entre projecteurs restent à vérifier. [Mesures et protocole](ESSAIS.md).
+
+## Station RECEIVE et SEND
+
+[Installer et utiliser la station Raspberry Pi et la régie Mac](PI.md). Deux réceptions indépendantes en fenêtre ou en plein écran et une émission de caméra USB ou CSI. Chaque voie propose OMT ou NDI. La bibliothèque NDI est facultative et fournie séparément. La passerelle Syphon émet en OMT. Les sorties graphiques Qt et le banc de mesure KMS s’utilisent séparément.
 
 ## Essai sur Mac sans réseau externe
 
@@ -36,14 +40,16 @@ Une session JSON de version 1 associe de une à huit sorties à des entrées. Co
 | Entrée | Valeur | Usage |
 | --- | --- | --- |
 | `source` | libellé complet imprimé par `--list` | Flux Syphon local. La casse et le nom du serveur comptent. |
-| `movie` | chemin local d’un fichier SDR | Lecture vidéo en boucle sur le Mac, sans audio. Cadence convertie à 60, cadrage conservé avec bandes noires. |
+| `movie` | chemin local d’un fichier SDR | Lecture vidéo en boucle sur le Mac, sans audio. Cadence adaptée au profil, cadrage conservé avec bandes noires. |
 | `pattern` | `bars` ou `detail` | Mire générée, barre mobile et compteur par image. |
 
 Le mode fichier utilise FFmpeg. Pour une copie isolée sur Mac Apple Silicon, exécuter `python3 -m pip install --target build/tools --no-deps --only-binary=:all: imageio-ffmpeg==0.6.0`. La passerelle privilégie cette copie, puis la commande ffmpeg du PATH. La lecture commence au premier abonnement et se met en attente lors du passage en mire ou au noir. Les fichiers de plusieurs voies démarrent indépendamment. La lecture autonome sur Pi sans Mac reste à développer.
 
-Pour le direct, régler chaque application source sur 1080p60 SDR, fond opaque et une sortie Syphon distincte par voie. Sillage, MadMapper, Resolume Arena, Millumin et TouchDesigner sont des sources candidates sur Mac. Le contrôle individuel des versions et de leurs sorties reste à faire. Arborescence se compile et fonctionne indépendamment de ces applications. La passerelle lit la dernière texture BGRA8 disponible, répète l’image si nécessaire et passe au noir après 500 ms sans nouvelle texture. Un changement de format ou la perte du client peut arrêter la voie. Relancer la voie après correction. La mire intégrée sert au diagnostic, la création générative artistique peut arriver via Syphon.
+Les propriétés facultatives `height` et `fps` définissent le profil de chaque sortie. Les hauteurs 480, 720 et 1080 acceptent 24, 25, 30, 50 ou 60 i/s. Le 2160p accepte 24, 25 ou 30 i/s. Régler le banc de réception sur les mêmes valeurs.
 
-**OSC** utilise UDP sur 127.0.0.1, port 6600 + numéro de voie. Le message `/arborescence/1/mode` attend un entier 32 bits. 0 donne le noir, 1 rappelle la source ou le fichier configuré, 2 affiche la mire. La commande 1 est ignorée sur une voie sans source. Le superviseur centralise le lancement et les compteurs des émetteurs. Le pilotage distant de la flotte reste à intégrer. Arrêt par Ctrl-C.
+Pour le direct, régler chaque application source sur le profil choisi, par défaut 1080p30 SDR, fond opaque et une sortie Syphon distincte par voie. Sillage, MadMapper, Resolume Arena, Millumin et TouchDesigner sont des sources candidates sur Mac. Le contrôle individuel des versions et de leurs sorties reste à faire. Arborescence se compile et fonctionne indépendamment de ces applications. La passerelle lit la dernière texture BGRA8 disponible, répète l’image si nécessaire et passe au noir après 500 ms sans nouvelle texture. Un changement de format ou la perte du client peut arrêter la voie. Relancer la voie après correction. La mire intégrée sert au diagnostic, la création générative artistique peut arriver via Syphon.
+
+**OSC** utilise UDP sur 127.0.0.1, port 6600 + numéro de voie. Le message `/arborescence/1/mode` attend un entier 32 bits. 0 donne le noir, 1 rappelle la source ou le fichier configuré, 2 affiche la mire. La commande 1 est ignorée sur une voie sans source. Le superviseur centralise le lancement et les compteurs des émetteurs. La station Raspberry Pi se pilote par SSH avec une fenêtre de régie par Pi. Arrêt par Ctrl-C.
 
 ## Essai Ethernet
 
@@ -54,7 +60,7 @@ Sur un réseau de test isolé, remplacer les adresses d’exemple. La première 
 python3 regie.py start duo.json --lan 192.0.2.10
 ```
 
-Sur le Pi, utiliser Raspberry Pi OS 64 bits, Git, Clang, Python 3 et, pour l’affichage direct, pkg-config et libdrm-dev. Depuis une copie du dépôt sur le Pi, commencer sans écran.
+Sur le Pi, utiliser Raspberry Pi OS 64 bits, Git, G++, Clang, Python 3 et, pour l’affichage direct, pkg-config et libdrm-dev. Depuis une copie du dépôt sur le Pi, commencer sans écran.
 
 ```sh
 bash pi/diagnostic.sh

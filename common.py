@@ -10,6 +10,18 @@ VIDEO = struct.Struct("<4siiiifii")
 SUB = b'<OMTSubscribe Video="true" />\0'
 HZ = 10_000_000
 W, H = 1920, 1080
+FORMATS = {480:640,720:1280,1080:1920,2160:3840}
+RATES = (24,25,30,50,60)
+MAX_PACKET = 10*1024*1024
+
+
+def profile(height, fps):
+    if height not in FORMATS or fps not in RATES or (height==2160 and fps>30):
+        raise ValueError('Profil hors plage · UHD limité à 30 i/s')
+    width=FORMATS[height]
+    return width, VIDEO.pack(b'VMX1',width,height,fps,1,width/height,0,601 if height==480 else 709)
+
+
 SIZE = W * H * 4
 CAP = SIZE + 65536
 INFO = VIDEO.pack(b'VMX1', W, H, 60, 1, W/H, 0, 709)
@@ -23,13 +35,16 @@ def native(lib, name, result, *args):
 
 
 class Codec:
-    def __init__(self, threads):
+    def __init__(self, threads, width=W, height=H, color=709):
         lib = C.CDLL(str(ROOT/'build/libarbo.so'))
         self.destroy = native(lib, 'VMX_Destroy', None, P)
         self.encode = native(lib, 'ar_encode', I, P, P, I, P, I)
         self.decode = native(lib, 'ar_decode', I, P, P, I, P, I)
         self.pattern = native(lib, 'ar_pattern', None, P, I, I, I, I, I)
-        self.ctx = native(lib, 'ar_new', P, I, I, I)(W, H, threads)
+        if color == 709:
+            self.ctx = native(lib, 'ar_new', P, I, I, I)(width, height, threads)
+        else:
+            self.ctx = native(lib, 'ar_sd', P, I, I, I)(width, height, threads)
         if not self.ctx:
             raise RuntimeError("VMX indisponible")
 
@@ -48,16 +63,16 @@ def exact(s, dst):
         view = view[count:]
 
 
-def stamp(frame):
-    return frame * HZ // 60
+def stamp(frame, fps=60):
+    return frame * HZ // fps
 
 
-def index(pts):
-    return (pts * 60 + HZ//2) // HZ
+def index(pts, fps=60):
+    return (pts * fps + HZ//2) // HZ
 
 
-def deadline(frame):
-    return frame * 1_000_000_000 // 60
+def deadline(frame, fps=60):
+    return frame * 1_000_000_000 // fps
 
 
 def wait_until(target):
@@ -73,7 +88,7 @@ def wait_until(target):
 
 def parse_header(buf):
     version, kind, pts, extra, length = HEADER.unpack(buf)
-    if version != 1 or kind not in (1, 2) or not 0 < length <= CAP+32 or extra > length:
+    if version != 1 or kind not in (1, 2) or not 0 < length <= MAX_PACKET+32 or extra > length:
         raise ValueError("En-tête OMT invalide")
     if kind == 1 and length > 65536:
         raise ValueError("Métadonnées trop longues")
