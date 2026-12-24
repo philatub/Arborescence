@@ -7,6 +7,7 @@ import Foundation
         for i in 1...4 {
             let e=Entry(name:"Pi \(i)",host:"192.0.2.\(i)",user:"test")
             precondition(e.valid)
+            precondition(e.stationCommand.contains("pi/remote.sh"))
             let s=f.register(e)
             s.connected=true
             s.snapshot.screens=["HDMI-A-1","HDMI-A-2"]
@@ -16,6 +17,7 @@ import Foundation
                 precondition(s.canStart(n))
             }
         }
+        f.stations[3].entry.windows=true
         f.remember("Salle")
         precondition(f.online.count==4)
         let first=f.stations[0],last=f.stations[3]
@@ -28,6 +30,8 @@ import Foundation
         let restored=Fleet(folder:dir)
         precondition(restored.stations.count==4 && restored.scenes.count==1)
         precondition(restored.stations[2].entry.patches[0].address=="192.0.2.10:6505")
+        precondition(restored.stations[3].entry.stationCommand == #"cmd.exe /d /c Arborescence\station.cmd"#)
+        precondition(restored.stations[0].entry.windows == nil)
         let item=Found(id:"fake",name:"Nouveau",host:"192.0.2.5")
         f.found=["a":item,"b":item]
         precondition(f.nearby.count==1)

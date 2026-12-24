@@ -1,0 +1,43 @@
+Arborescence 0.3.1 · Station Windows x64 · Prototype de test privé
+
+Windows 10 ou 11 x64, processeur SSE4.2. L’archive contient le lanceur,
+le moteur OMT/VMX1, Python, Qt et FFmpeg. Aucune installation de Python
+ni aucun droit administrateur ne sont nécessaires pour la station.
+
+Extraire le dossier Arborescence entier. Pour la régie SSH, placer ce dossier
+directement dans le profil Windows de l’utilisateur, à côté de Documents.
+Le chemin attendu est %USERPROFILE%\Arborescence\Arborescence.exe.
+
+Lancer Diagnostic.cmd pour tester la mire OMT locale, vérifier les écrans et
+recenser les caméras. Lancer Arborescence.exe dans la session de bureau.
+En cas de problème, Console.cmd permet de lire les messages de démarrage.
+
+Pour deux écrans indépendants, choisir Étendre dans Windows avec Windows + P.
+Régler les fréquences dans les paramètres d’affichage de Windows.
+Dans RECEIVE, choisir le protocole, une source, un écran et le mode de sortie.
+Une adresse OMT peut être saisie manuellement, par exemple 192.0.2.10:6501.
+F bascule en plein écran et Échap ferme la sortie sélectionnée.
+Le suivi de l’horloge nécessite des sources Arborescence horodatées et
+des horloges synchronisées. Le rendu Qt ne garantit pas le verrouillage
+des balayages des écrans entre eux.
+
+Dans SEND, choisir la caméra DirectShow et un profil pris en charge.
+Commencer à 1920 × 1080, 30 i/s. La caméra s’active à la première connexion.
+L’émission OMT utilise le port TCP 6510. Autoriser la station uniquement
+sur le réseau privé de régie. Pour NDI, installer séparément le runtime
+NDI x64. La variable ARBO_NDI_LIBRARY accepte le chemin complet de sa DLL.
+
+La commande à distance est facultative. Activer le serveur OpenSSH Windows
+pour le compte qui utilise le bureau. La station ouverte annonce sa présence
+par Bonjour si sshd fonctionne. Dans la régie Mac 0.3.1, choisir Windows x64
+et le compte Windows. Le même utilisateur doit avoir ouvert la station
+sur le bureau avant la connexion SSH. La régie ne lance pas de bureau.
+Pour continuer sans le Mac, laisser la station ouverte. Fermer sa fenêtre
+arrête tous ses flux. Le bouton de mémorisation rappelle les réceptions
+au prochain lancement de la station. Il ne mémorise jamais la caméra.
+Pour effacer ce rappel, mémoriser avec les deux réceptions à l’arrêt.
+
+Prototype non signé, destiné aux essais locaux. Ne pas redistribuer sans
+vérifier les licences et les obligations de fourniture des sources de Qt,
+PyQt5, FFmpeg et des autres dépendances. Les notices fournies se trouvent
+dans ce dossier et sous runtime. Les sources Python sont sous runtime.

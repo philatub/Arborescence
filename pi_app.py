@@ -148,7 +148,7 @@ class Lane(W.QGroupBox):
             self.mode = combo(['1920 × 1080','1280 × 720','640 × 480','3840 × 2160'])
             self.rate = combo(['30','25','24','50','60'])
             self.mode.currentIndexChanged.connect(self.limit_rate)
-            self.name = W.QLineEdit('Caméra Pi')
+            self.name = W.QLineEdit('Caméra PC' if sys.platform=='win32' else 'Caméra Pi')
             self.name.setMaxLength(26)
             grid.addWidget(self.mode,1,2)
             grid.addWidget(self.rate,2,2)
@@ -212,7 +212,7 @@ class Lane(W.QGroupBox):
         if self.clocked:
             pos = index(pts,num)
             if den!=1 or num not in (24,25,30,50,60) or stamp(pos,num)!=pts or abs(time.time_ns()-100*pts)>1_000_000_000:
-                raise ValueError('Horloge incompatible. Désactiver le suivi ou recaler le Pi.')
+                raise ValueError('Horloge incompatible. Désactiver le suivi ou recaler la station.')
         else:
             pos = 0
         # The decoder reuses its buffer immediately. One detached copy per frame.
@@ -367,7 +367,7 @@ class Console(W.QWidget):
         super().__init__()
         self.setWindowTitle('Arborescence · Vidéo sur IP')
         self.resize(880,700)
-        self.setStyleSheet(STYLE)
+        self.setStyleSheet(STYLE.replace('DejaVu Sans','Segoe UI') if sys.platform=='win32' else STYLE)
         layout=W.QVBoxLayout(self)
         layout.setContentsMargins(22,16,22,14)
         top=W.QHBoxLayout()
@@ -410,6 +410,10 @@ class Console(W.QWidget):
         self.refresh()
 
     def update_health(self):
+        if sys.platform=='win32':
+            import psutil
+            self.health.setText(f'Windows x64   ·   CPU {psutil.cpu_percent():.0f} %')
+            return
         self.info=telemetry()
         text=f"{round(self.info['temp'],1) if 'temp' in self.info else '—'} °C    {self.info.get('mhz','—')} MHz"
         flags=self.info.get('flags')
@@ -441,7 +445,7 @@ class Console(W.QWidget):
         if lane.job:
             return
         if code:
-            lane.state.setText('Détection indisponible · vérifier v4l2-ctl')
+            lane.state.setText('Détection indisponible · vérifier DirectShow' if sys.platform=='win32' else 'Détection indisponible · vérifier v4l2-ctl')
             return
         d=json.loads(bytes(self.resources.readAllStandardOutput()))
         lane.source.clear()

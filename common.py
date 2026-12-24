@@ -1,10 +1,12 @@
 """OMT 1.0, progressive VMX1 SDR only. PTS are expressed in 100 ns units."""
 import ctypes as C
 from pathlib import Path
+import sys
 import struct
 import time
 
 ROOT = Path(__file__).resolve().parent
+CODEC_PATH = ROOT/'build'/('libarbo.dll' if sys.platform=='win32' else 'libarbo.so')
 HEADER = struct.Struct("<BBqHI")
 VIDEO = struct.Struct("<4siiiifii")
 SUB = b'<OMTSubscribe Video="true" />\0'
@@ -36,7 +38,7 @@ def native(lib, name, result, *args):
 
 class Codec:
     def __init__(self, threads, width=W, height=H, color=709):
-        lib = C.CDLL(str(ROOT/'build/libarbo.so'))
+        lib = C.CDLL(str(CODEC_PATH))
         self.destroy = native(lib, 'VMX_Destroy', None, P)
         self.encode = native(lib, 'ar_encode', I, P, P, I, P, I)
         self.decode = native(lib, 'ar_decode', I, P, P, I, P, I)

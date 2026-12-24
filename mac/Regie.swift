@@ -242,9 +242,19 @@ struct Settings:View {
                         .disabled(!s.snapshot.lanes.prefix(2).contains{$0.active})
                     Button("Effacer le rappel"){s.send(["op":"clear"])}.disabled(s.snapshot.startup?.isEmpty != false)
                     Spacer()
-                    Button("Afficher sur le Pi"){s.send(["op":"show"])}
+                    Button("Afficher sur la station"){s.send(["op":"show"])}
                 }
             }.panel()
+            if s.entry.windows == true {
+                VStack(alignment:.leading,spacing:10){
+                    Label("Windows x64", systemImage:"desktopcomputer").font(.headline)
+                    Text("Régler les écrans et le réseau dans Windows. Garder la station ouverte sur le bureau pour maintenir les flux.").foregroundStyle(.secondary)
+                    ForEach(s.snapshot.screens,id:\.self){name in Text(name)}
+                    ForEach((s.snapshot.network ?? [:]).keys.sorted(),id:\.self){k in
+                        Text(k+"   ·   "+(s.snapshot.network?[k] ?? "")).textSelection(.enabled)
+                    }
+                }.panel()
+            } else {
             VStack(alignment:.leading,spacing:10){
                 Label("Sorties HDMI",systemImage:"display.2").font(.headline)
                 ForEach((s.snapshot.modes ?? [:]).keys.sorted(),id:\.self){name in
@@ -300,6 +310,7 @@ struct Settings:View {
                 Button("Annuler",role:.cancel){}
                 Button("Mettre à jour"){s.update()}
             }message:{Text("Cette opération remplace les fichiers du lecteur et redémarre le service du Pi. Les réglages sont conservés.")}
+            }
         }.disabled(!s.connected)
     }
 }
@@ -321,7 +332,7 @@ struct StationView:View {
         }
         if s.connected {Health(data:s.snapshot).panel()}
         HStack{
-            Picker("Page",selection:$settings){Text("Flux vidéo").tag(false); Text("Réglages du Pi").tag(true)}
+            Picker("Page",selection:$settings){Text("Flux vidéo").tag(false); Text("Réglages").tag(true)}
                 .labelsHidden().pickerStyle(.segmented).frame(width:280)
             Spacer()
             if s.connected {

@@ -12,6 +12,10 @@ La régie SwiftUI découvre les Pi par Bonjour. Chaque station dispose de deux r
 
 [Installer et utiliser la station Raspberry Pi et la régie Mac](PI.md). Deux réceptions indépendantes en fenêtre ou en plein écran et une émission de caméra USB ou CSI. Chaque voie propose OMT ou NDI. La bibliothèque NDI est facultative et fournie séparément. La passerelle Syphon émet en OMT. Les sorties graphiques Qt et le banc de mesure KMS s’utilisent séparément.
 
+## Station Windows x64
+
+[Guide du prototype Windows](windows/LISEZ-MOI.txt). Depuis le Mac, la commande `bash windows/build.sh` compile le lanceur et le codec Intel, puis assemble `build/Arborescence-Windows-x64.zip`. La régie 0.3.1 propose le choix du système dans la fiche de la station. Le lecteur Windows utilise Qt pour les deux sorties et DirectShow pour la caméra. Le calage DMA-BUF et les réglages système du Pi restent propres à Linux. Les performances sur PC restent à mesurer.
+
 ## Essai sur Mac sans réseau externe
 
 Utiliser un Mac Apple Silicon, Xcode, Git et Python 3.10 ou plus récent. La première compilation récupère les sources de Syphon et de libvmx aux révisions fixées dans le script.

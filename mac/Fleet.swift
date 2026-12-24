@@ -57,6 +57,10 @@ struct Entry: Codable, Identifiable {
     var host:String
     var user:String
     var uid=""
+    var windows:Bool?
+    var stationCommand:String {
+        windows == true ? #"cmd.exe /d /c Arborescence\station.cmd"# : "cd ~/Arborescence && bash pi/remote.sh"
+    }
     var auto=true
     var patches=[Patch(),Patch(),Patch()]
     var target:String { user+"@"+host }
@@ -69,6 +73,7 @@ struct Found: Identifiable {
     var id:String
     var name:String
     var host:String
+    var windows=false
 }
 final class Bonjour:NSObject, NetServiceBrowserDelegate, NetServiceDelegate {
     private let browser=NetServiceBrowser()
@@ -110,7 +115,8 @@ final class Bonjour:NSObject, NetServiceBrowserDelegate, NetServiceDelegate {
         }
         guard !host.isEmpty else { return }
         let name=service.name.components(separatedBy:" · ").first ?? host
-        change?(service.name,Found(id:uid,name:name,host:host))
+        let windows=NetService.dictionary(fromTXTRecord:data)["os"]==Data("windows".utf8)
+        change?(service.name,Found(id:uid,name:name,host:host,windows:windows))
     }
 }
 let appFolder=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Arborescence")
@@ -197,7 +203,7 @@ final class Station:ObservableObject, Identifiable {
             p.environment?["ARBO_INPUT"]=channel.path
             p.arguments?.insert(contentsOf:["-o","PreferredAuthentications=password"],at:0)
         }
-        p.arguments!.append("cd ~/Arborescence && bash pi/remote.sh")
+        p.arguments!.append(entry.stationCommand)
         p.standardInput=input; p.standardOutput=out; p.standardError=err
         writer=input.fileHandleForWriting
         child=p
@@ -253,10 +259,10 @@ final class Station:ObservableObject, Identifiable {
             let line=Data(cache[..<end]); cache.removeSubrange(...end)
             guard let s=try? JSONDecoder().decode(Snapshot.self,from:line),
                   s.lanes.count==3,let uid=s.uid else {
-                disconnect(); alert="Version de station incompatible · mettre à jour le Pi"; return
+                disconnect(); alert="Version de station incompatible · mettre à jour la station"; return
             }
             if !entry.uid.isEmpty && entry.uid != uid {
-                disconnect();alert="Identifiant différent · vérifier le Pi";return
+                disconnect();alert="Identifiant différent · vérifier la station";return
             }
             secret=nil
             if entry.uid.isEmpty { entry.uid=uid; if entry.name==entry.host {entry.name=s.hostname ?? entry.host} }
@@ -311,7 +317,7 @@ final class Station:ObservableObject, Identifiable {
         connected=false;busy=false;pending=0
     }
     func update() {
-        guard connected,!anyActive,!updating,
+        guard entry.windows != true,connected,!anyActive,!updating,
               let url=Bundle.main.url(forResource:"station",withExtension:"tar") else{return}
         let p=ssh(entry,interactive:true)
         p.arguments!.append("cd ~/Arborescence && bash pi/update.sh")

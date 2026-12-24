@@ -11,12 +11,22 @@ import sys
 import time
 import uuid
 
-VERSION='0.3.0'
-FOLDER=Path.home()/'.config/arborescence'
-SOCKET=Path(os.environ.get('XDG_RUNTIME_DIR',f'/run/user/{os.getuid()}'))/'arborescence.sock'
+VERSION='0.3.1' if sys.platform=='win32' else '0.3.0'
+WINDOWS=sys.platform=='win32'
+if WINDOWS:
+    import win_media
+    import hashlib
+    FOLDER=Path(os.environ['LOCALAPPDATA'])/'Arborescence'
+    FOLDER.mkdir(parents=True,exist_ok=True)
+    SOCKET='arborescence-'+hashlib.sha256(str(FOLDER).lower().encode()).hexdigest()[:24]
+else:
+    FOLDER=Path.home()/'.config/arborescence'
+    SOCKET=Path(os.environ.get('XDG_RUNTIME_DIR',f'/run/user/{os.getuid()}'))/'arborescence.sock'
 MAX=65536
 
 def relay(show=False):
+    if WINDOWS:
+        return win_media.relay(SOCKET,show,MAX)
     with socket.socket(socket.AF_UNIX) as s:
         s.settimeout(15)
         s.connect(str(SOCKET))
@@ -41,17 +51,19 @@ def relay(show=False):
 def save(path,data):
     path.parent.mkdir(parents=True,mode=0o700,exist_ok=True)
     temp=path.with_suffix('.tmp')
-    temp.write_text(json.dumps(data,ensure_ascii=False))
+    temp.write_text(json.dumps(data,ensure_ascii=False),encoding='utf-8')
     os.chmod(temp,0o600)
     temp.replace(path)
 
 def load(path,default):
     try:
-        return json.loads(path.read_text())
+        return json.loads(path.read_text(encoding='utf-8'))
     except (OSError,ValueError):
         return default
 
 def advertise(uid):
+    if WINDOWS:
+        return win_media.advertise(uid,VERSION)
     import dbus
     bus=dbus.SystemBus()
     def avahi(path,kind):
@@ -110,6 +122,8 @@ def network_save(d):
     query('nmcli','connection','modify','uuid',profile,*args)
 
 def rate_sample():
+    if WINDOWS:
+        return win_media.rate_sample()
     cpu=list(map(int,Path('/proc/stat').read_text().splitlines()[0].split()[1:9]))
     rx=tx=0
     for p in Path('/sys/class/net').glob('*'):
@@ -134,7 +148,7 @@ def run():
     os.umask(0o077)
     app=W.QApplication([sys.argv[0]])
     app.setQuitOnLastWindowClosed(False)
-    lock=Q.QLockFile(str(SOCKET)+'.lock')
+    lock=Q.QLockFile(str(FOLDER/'station.lock') if WINDOWS else str(SOCKET)+'.lock')
     if not lock.tryLock(0):
         raise SystemExit('Station déjà ouverte')
     N.QLocalServer.removeServer(str(SOCKET))
@@ -168,7 +182,10 @@ def run():
             self.tick.timeout.connect(self.maintain)
             self.tick.start(2000)
             self.maintain()
-            self.summary.setToolTip('Fermer la fenêtre masque les commandes et laisse les flux actifs.')
+            if WINDOWS:
+                self.setWindowTitle('Arborescence · Station Windows x64')
+            else:
+                self.summary.setToolTip('Fermer la fenêtre masque les commandes et laisse les flux actifs.')
             self.restore=W.QPushButton('Mémoriser les réceptions au démarrage')
             self.restore.clicked.connect(self.save_from_desktop)
             self.layout().addWidget(self.restore)
@@ -183,8 +200,11 @@ def run():
             if now-self.last_setup>15:
                 self.last_setup=now
                 try:
-                    self.screen_modes=modes()
-                    self.network=network()
+                    if WINDOWS:
+                        self.network={n:ip for ip,n in win_media.interfaces()}
+                    else:
+                        self.screen_modes=modes()
+                        self.network=network()
                 except Exception as e:
                     self.message=str(e)
                 try:
@@ -193,7 +213,8 @@ def run():
                         self.group=None
                 except Exception:
                     self.group=None
-            if not self.group:
+            if not self.group and (not WINDOWS or now>=getattr(self,'next_ad',0)):
+                self.next_ad=now+30
                 try:
                     self.group=advertise(self.identity)
                 except Exception as e:
@@ -227,6 +248,11 @@ def run():
             except Exception as e:
                 self.message=str(e)
         def closeEvent(self,event):
+            if WINDOWS and not self.closing:
+                self.closing=True
+                server.close()
+                if self.group:
+                    self.group.Free()
             if self.closing:
                 super().closeEvent(event)
             else:
@@ -266,6 +292,8 @@ def run():
             self.snapshot=None
             try:
                 op=d['op']
+                if WINDOWS and op in ('mode','network','confirm','undo'):
+                    raise ValueError('Utiliser les paramètres Windows sur le PC')
                 if op=='show':
                     self.showNormal()
                     self.raise_()
@@ -339,6 +367,8 @@ def run():
     station.accept()
     signal.signal(signal.SIGTERM,station.shutdown)
     signal.signal(signal.SIGINT,station.shutdown)
+    if WINDOWS:
+        station.show()
     sys.exit(app.exec_())
 
 if __name__=='__main__':

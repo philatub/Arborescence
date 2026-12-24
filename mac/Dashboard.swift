@@ -16,6 +16,13 @@ struct EditStation:View {
             Grid(alignment:.leading,horizontalSpacing:12,verticalSpacing:10){
                 GridRow{Text("Nom en régie");TextField("Pi 01 · Jardin",text:$e.name)}
                 GridRow{Text("Adresse ou hôte");TextField("raspberrypi.local",text:$e.host)}
+                GridRow{
+                    Text("Système")
+                    Picker("Système",selection:Binding(get:{e.windows == true},set:{e.windows=$0})){
+                        Text("Raspberry Pi").tag(false)
+                        Text("Windows x64").tag(true)
+                    }.labelsHidden().pickerStyle(.segmented).disabled(existing?.connected==true)
+                }
                 GridRow{Text("Compte SSH");TextField("Utilisateur",text:$e.user)}
                 if existing?.connected != true || existing?.entry.target != e.target {
                     GridRow{Text("Mot de passe");SecureField("Facultatif avec une clé SSH",text:$password).focused($focusPassword)}
@@ -51,7 +58,7 @@ struct EditStation:View {
                 existing?.disconnect()
                 f.stations.removeAll{$0.id==e.id};f.page="overview";f.save();dismiss()
             }
-        }message:{Text("Les flux en cours sur le Pi continueront.")}
+        }message:{Text("Les flux en cours sur la station continueront.")}
     }
 }
 struct Routing:View {
@@ -186,7 +193,7 @@ struct Dashboard:View {
         ("scenes","Configurations","square.stack.3d.up")
     ]}
     func add(_ found:Found?=nil) {
-        f.editor=Entry(name:found?.name ?? "",host:found?.host ?? "",user:NSUserName(),uid:found?.id ?? "")
+        f.editor=Entry(name:found?.name ?? "",host:found?.host ?? "",user:NSUserName(),uid:found?.id ?? "",windows:found?.windows)
     }
     var sidebar:some View {
         VStack(alignment:.leading,spacing:0) {
@@ -255,7 +262,7 @@ struct Dashboard:View {
                     Spacer();Button("Ajouter…"){add(n)}}.panel()
             }
         } else if f.stations.isEmpty {
-            ContentUnavailableView("Recherche des stations",systemImage:"network",description:Text("Les Pi équipés du service Arborescence apparaissent ici."))
+            ContentUnavailableView("Recherche des stations",systemImage:"network",description:Text("Les stations Raspberry Pi et Windows annoncées sur le réseau apparaissent ici."))
             Button("Ajouter par adresse IP"){add()}.buttonStyle(.borderedProminent)
         }
     }
@@ -280,8 +287,8 @@ struct Dashboard:View {
                 }.id(f.page)
                 Divider()
                 HStack{
-                    Label("Les flux actifs restent sur les Pi quand la régie quitte.",systemImage:"link")
-                    Spacer(); Text("Arborescence   0.3.0")
+                    Label("Les flux actifs restent sur les stations quand la régie quitte.",systemImage:"link")
+                    Spacer(); Text("Arborescence   0.3.1")
                 }.font(.caption).foregroundStyle(.secondary).padding(.horizontal,22).padding(.vertical,10)
             }
         }.frame(minWidth:1030,minHeight:620).tint(accent)

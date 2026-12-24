@@ -6,8 +6,8 @@
 <key>CFBundleExecutable</key><string>Arborescence</string>
 <key>CFBundleIdentifier</key><string>fr.philatub.arborescence</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.3.0</string>
-<key>CFBundleVersion</key><string>30</string>
+<key>CFBundleShortVersionString</key><string>0.3.1</string>
+<key>CFBundleVersion</key><string>31</string>
 <key>CFBundleIconFile</key><string>Arborescence</string>
 <key>CFBundleDevelopmentRegion</key><string>fr</string>
 <key>NSHighResolutionCapable</key><true/>

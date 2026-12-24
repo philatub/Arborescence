@@ -6,12 +6,13 @@ import os
 import re
 import shutil
 import socket
+import sys
 import subprocess
 import threading
 import time
 
 from bridge import Publisher
-from common import HEADER, VIDEO, SUB, MAX_PACKET, ROOT, profile, Codec, native, P, I, exact, parse_header
+from common import CODEC_PATH, HEADER, VIDEO, SUB, MAX_PACKET, ROOT, profile, Codec, native, P, I, exact, parse_header
 
 
 def endpoint(value):
@@ -122,7 +123,8 @@ def camera_frames(cam):
             finally:
                 camera.close()
     raw=C.create_string_buffer(size)
-    cam.process=subprocess.Popen(cam.command,stdout=subprocess.PIPE)
+    cam.process=subprocess.Popen(cam.command,stdout=subprocess.PIPE,
+                                 creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
     try:
         while not cam.stopped.is_set():
             if cam.process.stdout.readinto(memoryview(raw).cast('B'))!=size:
@@ -215,7 +217,7 @@ class Camera(Publisher):
         w,h = self.w,self.h
         color = 601 if h <= 480 else 709
         codec = Codec(2,w,h,color)
-        enc = native(C.CDLL(str(ROOT/'build/libarbo.so')),'ar_encode420',I,P,P,I,I,P,I)
+        enc = native(C.CDLL(str(CODEC_PATH)),'ar_encode420',I,P,P,I,I,P,I)
         buf = C.create_string_buffer(MAX_PACKET)
         info = VIDEO.pack(b'VMX1',w,h,self.fps,1,w/h,0,color)
         service = None
@@ -324,6 +326,9 @@ class Stream:
             if codec:
                 codec.close()
 
+
+if sys.platform=='win32':
+    from win_media import cameras, capture_command, interfaces, publish, discover
 
 if __name__=='__main__':
     import json

@@ -33,6 +33,9 @@ def fourcc(code):
 def runtime():
     paths = (['/usr/local/lib/libndi.dylib'] if sys.platform=='darwin' else
              [str(ROOT/'build/ndi/libndi.so.6'),'libndi.so.6'])
+    if sys.platform=='win32':
+        from win_media import ndi_paths
+        paths=ndi_paths()
     if os.getenv('ARBO_NDI_LIBRARY'):
         paths=[os.environ['ARBO_NDI_LIBRARY']]
     for path in paths:
