@@ -2,7 +2,7 @@
 
 Prototype libre de vidéoprojection distribuée. Un Mac publie des images indépendantes en OMT. Un Raspberry Pi reçoit une ou deux voies en Ethernet et les présente en HDMI. L’objectif final est de desservir huit projecteurs en 1 920 × 1 080 progressif à 60,000 images/s, en SDR BT.709.
 
-**Le prototype démarre en 1080p30.** Sur le Pi 4 sous Trixie 64 bits, deux mires OMT 1080p30 à faible débit ou deux mires détaillées 720p30 ont tenu leurs échéances pendant 30 s. Deux mires détaillées 1080p30 n’ont pas tenu la cadence sur le trajet Wi-Fi du Mac vers le Pi en Ethernet. Les sorties HDMI et le décalage entre projecteurs restent à vérifier. [Mesures et protocole](ESSAIS.md).
+**Le prototype démarre en 1080p30.** Avec deux écrans 1080p60 et une liaison entièrement filaire, le Pi 4 a présenté deux mires détaillées OMT puis NDI à 30 i/s pendant 30 s via DMA-BUF. Avec deux entrées OMT et le retour caméra CSI en OMT, le Pi a tenu 30 i/s sur les trois flux pendant deux minutes. Le lecteur peut ajuster le décalage relatif des deux sorties sur les sources OMT horodatées par Arborescence. La validation longue durée et la mesure optique restent à faire. Les essais ont repris après une interruption du stockage USB dont la cause reste indéterminée. [Mesures et protocole](ESSAIS.md).
 
 ## Station RECEIVE et SEND
 

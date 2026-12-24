@@ -2,6 +2,7 @@
 import ctypes as C
 from pathlib import Path
 import ipaddress
+import os
 import re
 import shutil
 import socket
@@ -22,12 +23,36 @@ def endpoint(value):
     return host, int(port)
 
 
+def usb_modes(device):
+    if not re.fullmatch(r'/dev/video\d+',device) or not shutil.which('v4l2-ctl'):
+        return []
+    info=subprocess.run(['v4l2-ctl','-d',device,'--list-formats-ext'],
+                        capture_output=True,text=True,timeout=4)
+    return parse_modes(info.stdout)
+
+
+def parse_modes(info):
+    modes=[]
+    fmt=size=None
+    for line in info.splitlines():
+        tag=re.search(r"\[\d+\]: '(.{4})'",line)
+        if tag:
+            fmt=tag[1]
+            size=None
+        if 'Size:' in line:
+            size=re.search(r'Size: Discrete (\d+)x(\d+)',line)
+        rate=re.search(r'\(([0-9.]+) fps\)',line)
+        if fmt and size and rate:
+            modes.append((fmt,int(size[1]),int(size[2]),float(rate[1])))
+    return modes
+
+
 def cameras():
     devices = {}
     for path in sorted(Path('/sys/class/video4linux').glob('video*')):
         dev = '/dev/'+path.name
         info = subprocess.run(['v4l2-ctl','-d',dev,'-D'],capture_output=True,text=True,timeout=3).stdout
-        if 'Video Capture' not in info:
+        if 'Video Capture' not in info.split('Device Caps')[-1]:
             continue
         if 'usb-' in info.lower() or 'uvcvideo' in info:
             devices[dev] = 'USB · '+path.joinpath('name').read_text().strip()+' · '+dev
@@ -37,7 +62,8 @@ def cameras():
     if exe:
         result = subprocess.run([exe,'--list-cameras'],capture_output=True,text=True,timeout=5)
         for i, name in re.findall(r'(?m)^\s*(\d+)\s*:\s*(\S+)',result.stdout+result.stderr):
-            devices['csi:'+i] = 'Nappe CSI · '+name
+            if not name.startswith(('USB','UVC')):
+                devices['csi:'+i] = 'Nappe CSI · '+name
     return devices
 
 
@@ -48,9 +74,67 @@ def capture_command(device,w,h,fps):
                 '--codec','yuv420','-o','-']
     if not re.fullmatch(r'/dev/video\d+',device):
         raise ValueError('Caméra inconnue')
-    return ['ffmpeg','-nostdin','-v','error','-f','v4l2','-framerate',str(fps),
-            '-video_size',f'{w}x{h}','-i',device,'-an','-vf',f'scale={w}:{h},fps={fps}',
-            '-pix_fmt','yuv420p','-f','rawvideo','pipe:1']
+    formats=usb_modes(device)
+    input_opts=[]
+    if formats:
+        matches={k for k,x,y,rate in formats if (x,y)==(w,h) and abs(rate-fps)<.1}
+        if not matches:
+            raise ValueError(f'La caméra ne propose pas {w} × {h} à {fps} i/s')
+        for tag,fmt in [('MJPG','mjpeg'),('YUYV','yuyv422'),('NV12','nv12'),('H264','h264')]:
+            if tag in matches:
+                input_opts=['-input_format',fmt]
+                break
+    return ['ffmpeg','-nostdin','-v','error','-f','v4l2',*input_opts,'-framerate',str(fps),
+            '-video_size',f'{w}x{h}','-i',device,'-an','-vf',f'scale={w}:{h}',
+            '-fps_mode','passthrough','-pix_fmt','yuv420p','-f','rawvideo','pipe:1']
+
+
+def camera_frames(cam):
+    """Borrow one camera buffer until the synchronous encoder returns."""
+    size=cam.w*cam.h*3//2
+    if (cam.device.startswith('csi:') and (cam.w,cam.h,cam.fps)==(1920,1080,30)
+            and not os.getenv('ARBO_CAMERA_PIPE')):
+        try:
+            from picamera2 import Picamera2, MappedArray
+        except ImportError:
+            pass
+        else:
+            camera=Picamera2(int(cam.device[4:]))
+            try:
+                cfg=camera.create_video_configuration(
+                    main=dict(size=(cam.w,cam.h),format='YUV420'),
+                    controls={'FrameRate':float(cam.fps)},buffer_count=5,queue=True)
+                camera.configure(cfg)
+                info=camera.camera_configuration()['main']
+                if (info['stride']==cam.w and info['format']=='YUV420'
+                        and tuple(info['size'])==(cam.w,cam.h) and info['framesize']==size):
+                    camera.start(show_preview=False)
+                    while not cam.stopped.is_set():
+                        request=camera.capture_request()
+                        try:
+                            with MappedArray(request,'main',reshape=False,write=False) as mapped:
+                                if mapped.array.nbytes<size:
+                                    raise RuntimeError('Tampon CSI incomplet')
+                                yield (C.c_ubyte*size).from_address(mapped.array.ctypes.data)
+                        finally:
+                            request.release()
+                    return
+            finally:
+                camera.close()
+    raw=C.create_string_buffer(size)
+    cam.process=subprocess.Popen(cam.command,stdout=subprocess.PIPE)
+    try:
+        while not cam.stopped.is_set():
+            if cam.process.stdout.readinto(memoryview(raw).cast('B'))!=size:
+                if cam.stopped.is_set():
+                    return
+                raise RuntimeError('Capture interrompue · vérifier le format')
+            yield raw
+    finally:
+        cam.process.kill()
+        cam.process.stdout.close()
+        cam.process.wait()
+        cam.process=None
 
 
 def interfaces():
@@ -111,9 +195,10 @@ class Camera(Publisher):
             raise ValueError('Profil caméra invalide')
         if not re.fullmatch(r'[\w .-]{1,26}',name):
             raise ValueError('Nom de 1 à 26 caractères')
+        self.command = capture_command(device,w,h,fps)
         super().__init__(address,port)
         self.address, self.port, self.name = address, self.server.getsockname()[1], name
-        self.command = capture_command(device,w,h,fps)
+        self.device = device
         self.w,self.h,self.fps = w,h,fps
         self.notify = notify
         self.stopped = threading.Event()
@@ -131,7 +216,6 @@ class Camera(Publisher):
         color = 601 if h <= 480 else 709
         codec = Codec(2,w,h,color)
         enc = native(C.CDLL(str(ROOT/'build/libarbo.so')),'ar_encode420',I,P,P,I,I,P,I)
-        raw = C.create_string_buffer(w*h*3//2)
         buf = C.create_string_buffer(MAX_PACKET)
         info = VIDEO.pack(b'VMX1',w,h,self.fps,1,w/h,0,color)
         service = None
@@ -151,13 +235,11 @@ class Camera(Publisher):
                 count = 0
                 start = time.monotonic()
                 self.notify('Caméra active · '+label)
-                self.process = subprocess.Popen(self.command,stdout=subprocess.PIPE)
+                frames=camera_frames(self)
                 try:
-                    while self.video is s and not self.stopped.is_set():
-                        if self.process.stdout.readinto(memoryview(raw).cast('B'))!=len(raw):
-                            if self.stopped.is_set():
-                                break
-                            raise RuntimeError('Capture interrompue. Vérifier le format et la caméra.')
+                    for raw in frames:
+                        if self.video is not s or self.stopped.is_set():
+                            break
                         pts = time.time_ns()//100
                         size = enc(codec.ctx,raw,w,h,buf,MAX_PACKET)
                         if not 0<size<=MAX_PACKET:
@@ -173,11 +255,7 @@ class Camera(Publisher):
                             self.notify(f'Envoi · {count/delta:.1f} i/s · {w} × {h}')
                             start,count = time.monotonic(),0
                 finally:
-                    process = self.process
-                    process.kill()
-                    process.stdout.close()
-                    process.wait()
-                    self.process = None
+                    frames.close()
                     if self.video is s:
                         self.disconnect()
         finally:
@@ -189,7 +267,8 @@ class Camera(Publisher):
 
 class Stream:
     """Latest-frame reader. Keep network I/O off the Qt GUI thread."""
-    def __init__(self,value,deliver):
+    def __init__(self,value,deliver,direct=None):
+        self.direct=direct
         self.target = endpoint(value)
         self.deliver = deliver
         self.stopped = threading.Event()
@@ -228,8 +307,16 @@ class Stream:
                         if codec:
                             codec.close()
                         codec=Codec(2,w,h,color or 601)
-                        pixels=C.create_string_buffer(w*h*4)
+                        if self.direct is None:
+                            pixels=C.create_string_buffer(w*h*4)
+                        # DMA-BUF surfaces have a fixed mode; reject changes before decoding.
+                        elif (w,h)!=(1920,1080):
+                            self.direct.fallback=True
+                            raise ValueError('Mode direct réservé au 1080p')
                         shape=w,h,color
+                    if self.direct is not None:
+                        self.direct.write(C.byref(packet,32),0,pts,num,den,codec,length-32-extra)
+                        continue
                     if not codec.decode(codec.ctx,C.byref(packet,32),length-32-extra,pixels,w*4):
                         raise ValueError('Image VMX invalide')
                     self.deliver(pixels,w,h,pts,num,den)

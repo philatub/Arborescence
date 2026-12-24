@@ -45,3 +45,39 @@ extern "C" void ar_pattern(uint32_t *p, int w, int h, int channel, int frame, in
         }
     }
 }
+extern "C" int ar_decode422(VMX_INSTANCE *v, BYTE *packet, int size, BYTE *pixels, int stride) {
+    return VMX_LoadFrom(v,packet,size) == VMX_ERR_OK &&
+           VMX_DecodeUYVY(v,pixels,stride) == VMX_ERR_OK;
+}
+
+#if defined(__linux__) && defined(__aarch64__)
+// This entry point uses the slice API of the libvmx revision pinned in build.sh.
+// DMA-BUF YU16 has three planes with 1088 allocated rows and 1080 visible.
+#include "thread_tasks.h"
+extern void VMX_ResetStream(VMX_INSTANCE*);
+extern "C" void VMX_DecodePlane(VMX_INSTANCE*, VMX_PLANE*, VMX_SLICE_SET*);
+extern "C" int ar_decode_yu16(VMX_INSTANCE *v, BYTE *packet, int size, BYTE *dst, int capacity) {
+    constexpr int yBytes=1920*1088;
+    if (!v || !dst || capacity<2*yBytes || v->Planes[0].Size.width!=1920 ||
+        v->Planes[0].Size.height!=1080 || v->AlignedHeight!=1088 || v->SliceCount!=68 ||
+        v->Planes[0].Stride!=1920 || v->Planes[1].Stride!=960 || v->Planes[2].Stride!=960 ||
+        v->Threads<1 || !v->Tasks || v->Threads>v->Tasks->numThreads ||
+        VMX_LoadFrom(v,packet,size)!=VMX_ERR_OK || v->Format!=VMX_FORMAT_PROGRESSIVE) return 0;
+    VMX_ResetStream(v);
+    auto decode=[v,dst](int begin,int end) {
+        VMX_PLANE planes[]={v->Planes[0],v->Planes[1],v->Planes[2]};
+        planes[0].Data=dst;
+        planes[1].Data=dst+yBytes;
+        planes[2].Data=dst+yBytes+yBytes/2;
+        for(int i=begin;i<end;i++)
+            for(auto &plane:planes)VMX_DecodePlane(v,&plane,v->Slices[i]);
+    };
+    // Use the caller for one partition to avoid an extra worker and wakeup.
+    const int n=v->Threads;
+    for(int i=1;i<n;i++)
+        v->Tasks->tasks[i-1]->Push([=]{decode(68*i/n,68*(i+1)/n);});
+    decode(0,68/n);
+    for(int i=1;i<n;i++)v->Tasks->tasks[i-1]->Join();
+    return 1;
+}
+#endif

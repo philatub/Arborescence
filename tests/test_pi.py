@@ -12,7 +12,24 @@ class Interfaces(unittest.TestCase):
             with self.assertRaises(ValueError):
                 endpoint(bad)
 
-    def test_select_camera(self):
+    def test_usb_modes(self):
+        from pi_media import parse_modes
+        modes=parse_modes("""[0]: 'YUYV'
+             Size: Discrete 1920x1080
+               Interval: Discrete 0.200s (5.000 fps)
+           [1]: 'MJPG'
+             Size: Discrete 1920x1080
+               Interval: Discrete 0.033s (30.000 fps)""")
+        self.assertEqual(len(modes),2)
+        with patch('pi_media.usb_modes',return_value=modes):
+            cmd=capture_command('/dev/video7',1920,1080,30)
+            self.assertIn('mjpeg',cmd)
+            self.assertIn('passthrough',cmd)
+            with self.assertRaises(ValueError):
+                capture_command('/dev/video7',1920,1080,60)
+
+    @patch('pi_media.usb_modes',return_value=[])
+    def test_select_camera(self,_):
         self.assertIn('/dev/video7',capture_command('/dev/video7',640,480,30))
         with patch('pi_media.shutil.which',return_value='/usr/bin/rpicam-vid'):
             args = capture_command('csi:2',1280,720,30)

@@ -8,7 +8,7 @@ import sys
 import threading
 import time
 from common import ROOT, P, I, native, profile
-from pi_media import capture_command
+from pi_media import capture_command, camera_frames
 
 S, B, L = C.c_char_p, C.c_bool, C.c_int64
 
@@ -78,7 +78,8 @@ def check_frame(f):
         raise ValueError('Flux NDI incompatible · vidéo progressive ≤ 1080p60 ou UHD 30')
 
 class Stream:
-    def __init__(self,value,deliver):
+    def __init__(self,value,deliver,direct=None):
+        self.direct=direct
         if not value.strip() or '\0' in value or len(value)>512:
             raise ValueError('Choisir une source NDI')
         self.name=value.encode()
@@ -90,7 +91,8 @@ class Stream:
 
     def run(self):
         lib=runtime()
-        cfg=Receiver(Source(self.name,None),0,100,False,b'Arborescence')
+        yuv=bool(self.direct and self.direct.yuv)
+        cfg=Receiver(Source(self.name,None),100 if yuv else 0,100,False,b'Arborescence')
         rx=lib.recv_create_v3(C.byref(cfg))
         if not rx:
             raise RuntimeError('Récepteur NDI indisponible')
@@ -105,6 +107,19 @@ class Stream:
                     continue
                 try:
                     last=time.monotonic()
+                    if self.direct:
+                        if (f.width,f.height)!=(1920,1080):
+                            self.direct.fallback=True
+                            raise ValueError('Mode direct réservé au 1080p')
+                        if yuv:
+                            if (not f.data or f.format!=fourcc('UYVY') or f.scan!=1 or not 3840<=f.stride<=65536
+                                or f.den<=0 or not 0<f.num<=60*f.den):
+                                self.direct.fallback=True
+                                raise ValueError('NDI 1080p UYVY attendu')
+                        else:
+                            check_frame(f)
+                        self.direct.write(f.data,f.stride,f.pts,f.num,f.den)
+                        continue
                     check_frame(f)
                     line=f.width*4
                     size=line*f.height
@@ -148,6 +163,7 @@ class Camera:
     def __init__(self,device,w,h,fps,name,notify):
         if profile(h,fps)[0]!=w or not re.fullmatch(r'[\w .-]{1,26}',name):
             raise ValueError('Nom ou profil NDI invalide')
+        self.device=device
         self.command=capture_command(device,w,h,fps)
         self.w,self.h,self.fps=w,h,fps
         self.name,self.notify=name,notify
@@ -161,7 +177,6 @@ class Camera:
             proc.kill()
 
     def run(self):
-        raw=C.create_string_buffer(self.w*self.h*3//2)
         pub=Publisher(self.name)
         try:
             while not self.stopped.is_set():
@@ -173,11 +188,11 @@ class Camera:
                     break
                 self.notify('Caméra active · NDI')
                 start,count=time.monotonic(),0
-                self.process=subprocess.Popen(self.command,stdout=subprocess.PIPE)
+                frames=camera_frames(self)
                 try:
-                    while not self.stopped.is_set() and pub.connected():
-                        if self.process.stdout.readinto(memoryview(raw).cast('B'))!=len(raw):
-                            raise RuntimeError('Capture interrompue · vérifier le format')
+                    for raw in frames:
+                        if self.stopped.is_set() or not pub.connected():
+                            break
                         pub.send(raw,self.w,self.h,self.fps)
                         count+=1
                         delta=time.monotonic()-start
@@ -185,10 +200,7 @@ class Camera:
                             self.notify(f'NDI · {count/delta:.1f} i/s · {self.w} × {self.h}')
                             start,count=time.monotonic(),0
                 finally:
-                    self.process.kill()
-                    self.process.stdout.close()
-                    self.process.wait()
-                    self.process=None
+                    frames.close()
         finally:
             pub.close()
 

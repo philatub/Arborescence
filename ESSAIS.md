@@ -13,7 +13,7 @@ Exécution de `python3 tests/loop.py --syphon --detail --seconds 60`. Deux mires
 
 3 600 paires disponibles à l’échéance, aucun maintien. Retard maximal du réveil logiciel de 8,314 ms. Le temps de décodage inclut le chargement du bloc VMX et la conversion en pixels sur le Mac. La mesure exclut le transfert HDMI, la latence optique et toute liaison Ethernet physique.
 
-Sur le même Mac, le récepteur indépendant libomt v1.0.0.19 a décodé et vérifié 120 images consécutives du banc privé. Le test OSC a contrôlé les pixels après sélection de la mire, passage au noir, retour au fichier et reconnexion. Le fichier objet du module KMS a été compilé pour Linux ARM64 avec les en-têtes libdrm 2.4.114. L’édition de liens a ensuite été vérifiée sur le Pi 4. Le test physique HDMI reste à faire. Les huit sorties simultanées restent à tester.
+Sur le même Mac, le récepteur indépendant libomt v1.0.0.19 a décodé et vérifié 120 images consécutives du banc privé. Le test OSC a contrôlé les pixels après sélection de la mire, passage au noir, retour au fichier et reconnexion. Le fichier objet du module KMS a été compilé pour Linux ARM64 avec les en-têtes libdrm 2.4.114. L’édition de liens a ensuite été vérifiée sur le Pi 4. L’essai en console KMS physique reste à faire. Les essais Wayland avec deux écrans figurent plus bas. Les huit sorties simultanées restent à tester.
 
 ## Réception OMT et NDI sur Mac M4
 
@@ -47,7 +47,92 @@ python3 tests/compare.py measure NDI --count 2
 - Avec PyQt5 hors écran, `python3 tests/mixed.py` a présenté une mire OMT en fenêtre et une mire NDI en plein écran virtuel. Le dernier relevé indiquait 29,9 i/s soumises pour chaque voie. Les deux réceptions se sont arrêtées et le contrôle de cadence a limité le 2160p à 30 i/s. La découverte peut demander une actualisation.
 - Les deux essais NDI annoncent une mire temporaire sur le réseau. Ils n’ouvrent aucune caméra.
 
-## Raspberry Pi 4 sous Trixie 64 bits
+## Pi 4 en Ethernet Gigabit avec deux écrans 1080p60
+
+Le Mac M4 et le Pi 4 sont reliés en Ethernet à 1 Gbit/s duplex intégral. Les deux écrans annoncent 720p60 comme mode préféré et acceptent le 1080p60. Le bureau Wayland est étendu sur HDMI-A-1 et HDMI-A-2 en 1 920 × 1 080 à 60 Hz. Les mires détaillées et le retour caméra demandent chacun 1 920 × 1 080 à 30 i/s. Chaque relevé dure 30 s après la mise en régime.
+
+### Du décodage à la présentation
+
+Sans affichage, les deux flux OMT donnent 29,97 et 29,97 i/s à 217,21 Mbit/s au total. NDI donne 29,73 et 29,77 i/s à 233,25 Mbit/s. En plein écran, la première version Qt effectue des copies et des dessins intermédiaires. Le banc `tests/hdmi30.py` y compte 9,60 et 9,57 images distinctes dessinées par seconde en OMT, puis 4,50 et 4,50 en NDI.
+
+Sur le chemin accéléré, `tests/direct30.py --app` utilise les voies réelles du lecteur. Le test lit les numéros des mires dans les tampons et les associe aux retours de présentation de Wayland. Les lignes ci-dessous concernent cette seconde méthode. La cadence optique, le tearing et la rémanence doivent encore être contrôlés en filmant les deux écrans ensemble.
+
+| Entrées du Pi | Retour caméra vers le Mac | Images distinctes HDMI 1 / HDMI 2 | Numéros communs | Écart P95 | Caméra reçue |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 2 OMT | Aucun | 900 / 900 | 899 | 11,83 ms | — |
+| 2 NDI | Aucun | 900 / 900 | 899 | 11,84 ms | — |
+| 2 OMT | CSI en OMT | 900 / 900 | 900 | 11,84 ms | 900 images, 30,00 i/s |
+| 2 NDI | CSI en OMT | 899 / 901 | 899 | 38,18 ms | 581 images, 19,37 i/s |
+
+L’écart P95 est le 95ᵉ centile de la différence absolue entre les horodatages de présentation d’un même numéro. Les deux sorties ont leur propre phase de balayage. Les bornes de la fenêtre peuvent décaler d’une image les ensembles de numéros. Dans la dernière ligne, un saut a été détecté sur la première voie. Cette ligne correspond au premier réglage de réception NDI en UYVY, avant le passage au mode de décodage natif du SDK.
+
+La caméra réelle est restée en OMT pour les comparaisons ci-dessus, avec un seul destinataire et sans annonce. Le Mac a compté ses images décodées sur la même fenêtre à partir de l’écart d’horloge estimé. Aucun fichier d’images de caméra n’est produit.
+
+### Retour H.264 matériel
+
+Un essai distinct a vérifié l’utilisation de `/dev/video11`, encodeur bcm2835-codec du Pi 4, par `rpicam-vid`. Profil High demandé, niveau 4.1 demandé, débit cible 12 Mbit/s, GOP de 30 images. Le Mac a décodé le flux élémentaire H.264 transporté via SSH à 29,82 i/s sur un essai court sans projection. La détection automatique de la cadence par FFmpeg sur ce flux brut a indiqué 25 i/s. La cadence mesurée provient des heures de sortie des images, sans conversion de cadence.
+
+Le premier essai simultané de ce retour avec deux réceptions NDI a été interrompu par des erreurs d’entrée/sortie sur le SSD système. Le système est passé en lecture seule. Cet essai est exclu des résultats de performance. La simultanéité de l’incident et de la capture ne démontre pas de lien de causalité.
+
+### Reprise après redémarrage du Pi 4
+
+Le Kingston a redémarré en USB 3 à 5 Gbit/s via le pont ASMedia en mode UAS. Le volume système est revenu en lecture-écriture. Le journal du noyau était volatil et la trace du démarrage précédent a disparu. Le message du chargeur d’amorçage signalait un délai dépassé sur le stockage USB. On ne peut attribuer la panne à la webcam, à l’alimentation ou au SSD à partir de ces éléments. Pour la reprise, les relevés de test du Pi ont été dirigés vers la mémoire vive et le Mac. La caméra utilisée est l’IMX477 sur nappe. Les webcams restent à essayer séparément.
+
+En réception seule avant cet incident, les deux voies OMT consommaient ensemble 1,421 cœur et 217,67 Mbit/s sur eth0. Les deux voies NDI consommaient 2,261 cœurs et 235,53 Mbit/s. La charge en cœurs concerne le processus de réception et de présentation. Le débit inclut tout le trafic entrant.
+
+Les essais suivants utilisent deux mires 1080p30 distinctes sur deux HDMI 1080p60. La fenêtre commune dure 30 s. L’avance estimée de l’horloge du Pi sur celle du Mac était de 67 à 68 ms. La colonne « Sauts » compte les numéros manquants à l’intérieur de chaque séquence.
+
+| Entrées du Pi | Retour CSI vers le Mac | Images HDMI 1 / 2 | Sauts 1 / 2 | Paires | Écart P95 | Images décodées sur Mac |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 2 OMT | H.264 High 1080p30 | 900 / 900 | 0 / 0 | 900 | 15,17 ms | 900 à 30,00 i/s |
+| 2 NDI | H.264 High 1080p30 | 781 / 804 | 121 / 98 | 699 | 134,87 ms | 870 à 29,00 i/s |
+| 2 NDI | H.264 Baseline 1080p30 | 889 / 887 | 8 / 12 | 875 | 198,46 ms | 902 à 30,07 i/s |
+| 2 NDI | OMT 1080p30 | 900 / 900 | 0 / 1 | 899 | 31,81 ms | 641 à 21,37 i/s |
+| 2 NDI | OMT 720p30 | 900 / 899 | 0 / 0 | 899 | 31,78 ms | 900 à 30,00 i/s |
+
+Les essais H.264 passent par SSH et le décodeur FFmpeg du Mac. Ils sont distincts des modes SEND de la station. Le passage à Baseline s’accompagne d’un mode capteur 8 bits et de la désactivation du débruitage. Les écarts ne peuvent donc pas être attribués au seul profil. Les 902 images mesurent les arrivées décodées dans la fenêtre, sans vérification de leur unicité. La cadence optique de la caméra n’a pas été mesurée.
+
+Pour privilégier deux projections et un retour en 1080p30, retenir OMT sur les trois voies pour les prochains essais. Avec deux entrées NDI, le retour OMT 720p30 a maintenu la cadence de la caméra avec un écart de présentation encore supérieur à une période de balayage au 95ᵉ centile.
+
+### Synchronisation des deux sorties OMT
+
+Trois passages de 60 s sur le même démarrage avec deux entrées OMT et le retour caméra OMT en 1080p30. Les écrans conservent leur mode 60 Hz. Le calcul du décalage compare les horodatages du compositeur pour les seuls numéros présents sur les deux sorties. Le Mac mesure les arrivées du retour décodé sur la fenêtre commune, avec une correction d’horloge estimée entre 67 et 70 ms. Une arrivée près de la borne peut changer le décompte d’une image.
+
+| Réglage | HDMI 1 / 2 | Paires | Médiane | P95 | Maximum | Au-delà de 16,67 ms | Caméra sur Mac |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Sans correction relative | 1 800 / 1 800 | 1 800 | 15,13 ms | 15,16 ms | 18,21 ms | 4 | 1 775 |
+| Première correction | 1 800 / 1 800 | 1 799 | 1,54 ms | 15,13 ms | 18,23 ms | 67 | 1 800 |
+| Correction affinée | 1 800 / 1 800 | 1 800 | 1,54 ms | 1,55 ms | 18,23 ms | 32 | 1 800 |
+
+Chaque sortie a présenté 1 800 images distinctes sans saut de numéro lors des trois passages. La correction affinée réduit le décalage habituel, mais les écarts supérieurs à un rafraîchissement restent plus nombreux que lors du passage sans correction. Les intervalles entre deux images successives sur une sortie ont atteint 50,02 ms avec le réglage affiné. La dernière correction appliquée était de 6 ms sur HDMI-A-1 et de 0 ms sur HDMI-A-2. Ces valeurs sont calculées pendant l’essai et peuvent varier après redémarrage.
+
+Le passage de confirmation de 120 s avec la correction affinée donne **3 600 images distinctes par sortie, 3 600 paires, aucun saut ni erreur de numéro**. L’écart médian est de 1,54 ms, le P95 de 1,55 ms et le maximum de 18,22 ms. Sur ces paires, 55 dépassent 16,67 ms, soit 1,53 %. Sur la même fenêtre, le Mac a décodé 3 601 images caméra, soit 30,01 i/s. La charge globale du Pi est de 76,8 % en moyenne sur 118 relevés d’une seconde au cœur de l’essai. La température maximale relevée sur cet intervalle est de 59,9 °C. Aucun indicateur de sous-tension ou de limitation et aucune nouvelle erreur sur le stockage pendant cette série. Un avertissement du pilote d’affichage VC4 lors du démarrage a été relevé avant les essais et ne s’est pas répété.
+
+Les mesures portent sur les présentations du compositeur. Une prise de vues rapide et simultanée des deux écrans reste nécessaire pour contrôler le déchirement de l’image, la rémanence et le décalage visible. Deux minutes ne qualifient pas une exploitation de plusieurs heures.
+
+### Refaire le contrôle sur deux écrans
+
+Utiliser le bureau Wayland du Pi, désactiver la mise en veille le temps de l’essai si nécessaire et fermer les autres lecteurs de test. Les commandes suivantes emploient des adresses d’exemple à remplacer. La mire est visible sur les deux sorties. Le retour privé OMT est limité à l’adresse du Mac. Lancer les commandes sur des terminaux séparés, dans l’ordre indiqué. Les outils de mesure n’enregistrent aucune image.
+
+```sh
+# Mac, deux mires OMT privées
+python3 tests/lan.py 192.0.2.10 192.0.2.20 --seconds 120
+
+# Pi, retour caméra facultatif
+python3 tests/camera_return.py send 192.0.2.20 192.0.2.10 --device csi:0 --seconds 110
+
+# Mac, réception du retour facultatif
+python3 tests/camera_return.py receive 192.0.2.20 192.0.2.10 --seconds 95 --times /tmp/arbo-times.json
+
+# Pi, depuis le bureau
+QT_QPA_PLATFORM=wayland python3 tests/direct30.py OMT --host 192.0.2.10 --seconds 60 --app
+```
+
+Pour la comparaison sans correction, ajouter `ARBO_NO_PHASE=1` devant la dernière commande. Pour NDI, substituer à la première commande `python3 tests/compare.py publish NDI --count 2 --seconds 120` et remplacer OMT par NDI dans la dernière. Ces mires NDI sont annoncées sur le réseau. Pour limiter le retour OMT à 720p, ajouter `--height 720` aux deux commandes de caméra. La réception peut s’arrêter à la fermeture de l’émetteur.
+
+Pour compter les arrivées du Mac sur la fenêtre commune, soustraire l’avance mesurée du Pi en secondes au champ `wall` du résultat HDMI. Compter dans le fichier JSON les horodatages à partir de cette borne incluse jusqu’à cette borne augmentée de `seconds`, fin exclue. S’assurer que les arrivées couvrent les deux bornes. Le débit de la caméra en dehors de cette fenêtre peut être différent.
+
+## Raspberry Pi 4 sous Trixie 64 bits, première série en Wi-Fi
 
 Essais du 24 décembre 2026 sur un Pi 4 B rév. 1.1, 4 Go, SSD USB, système arm64 et noyau aarch64. Le Pi est relié au réseau en Ethernet Gigabit. Le Mac M4 émet en Wi-Fi. Les mesures portent sur la vidéo progressive en mémoire avant affichage. Les deux connecteurs HDMI étaient débranchés.
 

@@ -15,6 +15,23 @@ bash pi/installer.sh
 
 Le script crée l’entrée **Arborescence** dans le menu Son et vidéo de l’utilisateur. Il ne modifie ni le démarrage du Pi, ni le mode HDMI. Pour démarrer au terminal depuis la session graphique, lancer `python3 pi_app.py`.
 
+## Plein écran accéléré sur Pi 4
+
+Pour le système Trixie arm64 avec bureau Wayland, utiliser deux écrans étendus configurés en 1 920 × 1 080 à 60 Hz, échelle 1. Installer les dépendances suivantes et compiler depuis le dépôt.
+
+```sh
+sudo apt install libwayland-dev libwayland-bin wayland-protocols libdrm-dev qtwayland5 python3-picamera2
+bash build.sh
+bash pi/build-wayland.sh
+python3 -m unittest discover -s tests
+```
+
+Le module Wayland utilise des tampons DMA-BUF issus du tas CMA du Pi. Il sélectionne les sorties par leur nom HDMI. La bibliothèque VMX est fixée à la révision indiquée dans `build.sh`. Le test `test_exact_planes` contrôle les trois plans du décodeur OMT 1080p par rapport à la sortie UYVY de référence. Le récepteur NDI demande le format natif le plus rapide au SDK et réorganise les octets UYVY pour l’affichage NV16.
+
+En plein écran direct, la cadence affichée provient des notifications de présentation du compositeur. En fenêtre, la cadence correspond aux images soumises à Qt. Les formats incompatibles et les autres tailles d’écran reviennent au rendu Qt. La variable `ARBO_QT_ONLY=1` désactive le rendu direct. La touche F du mode direct relance la voie en fenêtre. Les horloges de balayage des deux HDMI restent indépendantes.
+
+La capture CSI 1080p30 emprunte le tampon YUV420 de Picamera2 pendant l’encodage. La variable `ARBO_CAMERA_PIPE=1` rétablit le passage par rpicam-vid. Sur les webcams, la station contrôle les modes discrets V4L2 et privilégie MJPEG lorsqu’il est proposé au format demandé. Le pilote et le capteur peuvent encore réduire la cadence réelle.
+
 ## Activer NDI en option
 
 Le projet fonctionne en OMT sans bibliothèque NDI. Le composant propriétaire NDI est fourni séparément par [NDI](https://ndi.video/for-developers/ndi-sdk/). Après acceptation de ses conditions, utiliser la bibliothèque Linux adaptée au processeur du Pi et au système installé. Pour un Pi 4 avec système 64 bits, vérifier que `dpkg --print-architecture` affiche `arm64` et que `file -L` identifie une bibliothèque ELF AArch64. Le chargeur cherche `build/ndi/libndi.so.6` puis `libndi.so.6` sur le système. Sur Mac, il cherche `/usr/local/lib/libndi.dylib`. La variable `ARBO_NDI_LIBRARY` permet de préciser un chemin absolu de confiance. Relancer la station après installation.
@@ -28,7 +45,9 @@ NDI gère le choix des interfaces réseau. La sélection manuelle d’interface 
 3. Choisir l’écran du bureau et le mode **Fenêtre** ou **Plein écran**, puis **Recevoir**. Pour deux projections différentes, configurer au préalable le bureau en mode étendu. Repérer les écrans par leur nom dans les réglages du bureau. Une prise HDMI sans écran actif n’apparaît pas comme destination.
 4. La touche **F** bascule le mode de la fenêtre vidéo. **Échap** ferme la réception. Pour modifier la source, arrêter la voie puis sélectionner la nouvelle source.
 
-Le lecteur vise les images progressives SDR jusqu’au 1080p60 ou 2160p30. Le récepteur OMT décode VMX1. NDI fournit des pixels BGRX ou BGRA. Il ignore le son. En fonctionnement normal, l’image la plus récente remplace l’ancienne. Pour les sources OMT datées par Arborescence à cadence entière, **Suivre l’horloge** attend quatre images selon l’heure système. Cela représente 133 ms à 30 i/s ou 67 ms à 60 i/s. Cette option suppose des horloges synchronisées et reste désactivée en NDI. La laisser désactivée sur les autres sources. Le compteur indique les images soumises au bureau. La synchronisation réelle des projecteurs dépend aussi du compositeur et des écrans.
+Le lecteur vise les images progressives SDR jusqu’au 1080p60 ou 2160p30. Le récepteur OMT décode VMX1. En NDI, le lecteur utilise UYVY en plein écran direct et BGRX ou BGRA avec Qt. Le son est ignoré. En fonctionnement normal, l’image la plus récente remplace l’ancienne. Pour les sources OMT datées par Arborescence à cadence entière, **Suivre l’horloge** attend quatre images selon l’heure système. Cela représente 133 ms à 30 i/s ou 67 ms à 60 i/s. Cette option suppose des horloges synchronisées et reste désactivée en NDI. La laisser désactivée sur les autres sources. La synchronisation réelle des projecteurs dépend aussi du compositeur et des écrans.
+
+Sur deux sorties 60 Hz en plein écran direct, activer **Suivre l’horloge Arborescence · 4 images** sur les deux flux OMT 1080p30 issus de la même horloge. La station compare les présentations qui partagent la même échéance. Par groupes de 12 paires, elle peut retarder la voie régulièrement en avance de 0 à 12 ms en plus de l’attente de quatre images. Le réglage se réinitialise à l’arrêt d’une voie. `ARBO_NO_PHASE=1` désactive cette correction relative pour les comparaisons. Les deux sorties ne disposent pas d’un verrouillage matériel commun du balayage.
 
 En console sans bureau, le banc `receiver.py --kms` permet un essai séparé avec présentation atomique par paire. Voir [les conditions de l’essai](ESSAIS.md). Ne pas lancer deux lecteurs sur une même voie.
 

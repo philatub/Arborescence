@@ -2,6 +2,7 @@
 """Arborescence · Qt5 console and SSH control for Raspberry Pi OS."""
 import argparse
 import ndi_media
+from pi_display import Direct
 import ctypes as C
 import json
 import os
@@ -112,7 +113,9 @@ class Lane(W.QGroupBox):
     def __init__(self, number):
         super().__init__('RECEIVE   /   '+str(number) if number else 'SEND   /   Caméra')
         self.n = number
-        self.job = self.output = None
+        self.job = self.output = self.direct = None
+        self.restart_window=False
+        self.closing=False
         self.pending = deque(maxlen=6)
         self.timer = Q.QTimer(self)
         self.timer.timeout.connect(self.present)
@@ -219,6 +222,24 @@ class Lane(W.QGroupBox):
         self.pending.append(((pos+4)*10**9//num if self.clocked else 0,img))
 
     def present(self):
+        if self.direct:
+            d=self.direct
+            try:
+                status=d.pump()
+            except RuntimeError:
+                status=-1
+            if status:
+                self.restart_window=status==2
+                self.stop()
+                return
+            elapsed=time.monotonic()-self.since
+            if elapsed>=2:
+                fps=(d.presented-self.frames)/elapsed
+                missed=d.discarded+d.dropped
+                self.state.setText(f'{fps:.1f} i/s présentées · DMA-BUF · {missed-self.dropped} écartées')
+                self.frames,self.dropped=d.presented,missed
+                self.since=time.monotonic()
+            return
         if not self.output:
             return
         target = time.time_ns()
@@ -237,11 +258,11 @@ class Lane(W.QGroupBox):
             self.frames=self.dropped=0
             self.since=time.monotonic()
 
-    def action(self, enable):
+    def action(self, enable, allow_direct=True):
         if not enable:
             self.stop()
             return
-        if self.job:
+        if self.job or self.closing:
             return
         try:
             if self.n:
@@ -254,11 +275,26 @@ class Lane(W.QGroupBox):
                 if not 0<=sid<len(screens):
                     raise ValueError('Aucun écran actif')
                 self.clocked=self.sync.isChecked()
-                self.output=Output(self.n,screens[sid],self.mode.currentIndex()==1)
-                self.output.stopped.connect(self.stop)
+                screen=screens[sid]
+                full=self.mode.currentIndex()==1
+                if (allow_direct and full and os.environ.get('WAYLAND_DISPLAY') and
+                        W.QApplication.platformName().startswith('wayland') and
+                        screen.size()==Q.QSize(1920,1080) and screen.devicePixelRatio()==1 and
+                        screen.name().startswith('HDMI-') and not os.getenv('ARBO_QT_ONLY')):
+                    try:
+                        self.direct=Direct(screen.name(),self.clocked,yuv=True,planar=not self.protocol.currentIndex(),
+                                           hz=screen.refreshRate() if not os.getenv('ARBO_NO_PHASE') else 0)
+                    except (RuntimeError,OSError,AttributeError):
+                        self.direct=None
+                if self.direct:
+                    worker.direct=self.direct
+                else:
+                    self.output=Output(self.n,screen,full)
+                    self.output.stopped.connect(self.stop)
                 self.since=time.monotonic()
                 self.frames=self.dropped=0
-                self.timer.start(5)
+                self.timer.setTimerType(Q.Qt.PreciseTimer if self.direct else Q.Qt.CoarseTimer)
+                self.timer.start((1 if self.direct.align else 2) if self.direct else 5)
             else:
                 ndi=self.protocol.currentIndex()==1
                 if not self.source.currentData() or (not ndi and not self.screen.currentData()):
@@ -292,6 +328,14 @@ class Lane(W.QGroupBox):
 
     def finish(self,msg):
         self.timer.stop()
+        retry=self.restart_window
+        if self.restart_window:
+            self.mode.setCurrentIndex(0)
+            self.restart_window=False
+        if self.direct:
+            retry=retry or (self.direct.fallback and self.job and not self.job.worker.stopped.is_set())
+            self.direct.close()
+            self.direct=None
         if self.output:
             self.output.stopped.disconnect()
             self.output.close()
@@ -306,6 +350,8 @@ class Lane(W.QGroupBox):
         self.toggle.setText('Recevoir' if self.n else 'Émettre')
         self.controls(True)
         self.state.setText(msg)
+        if retry and not self.closing:
+            self.action(True,allow_direct=False)
 
 
 def setup():
@@ -505,10 +551,14 @@ class Console(W.QWidget):
 
     def closeEvent(self,event):
         for lane in self.lanes:
+            lane.closing=True
             lane.stop()
         for lane in self.lanes:
             if lane.job:
                 lane.job.thread.join(timeout=5)
+                if lane.direct and not lane.job.thread.is_alive():
+                    lane.direct.close()
+                    lane.direct=None
         for proc in (self.discovery,self.ndi_scan,self.resources):
             if proc.state()!=Q.QProcess.NotRunning:
                 proc.kill()
@@ -526,6 +576,9 @@ if __name__=='__main__':
     if args.devices:
         print(json.dumps(setup()))
         sys.exit()
+    # XWayland can map both fullscreen windows to the first HDMI output.
+    if sys.platform=='linux' and os.environ.get('WAYLAND_DISPLAY'):
+        os.environ.setdefault('QT_QPA_PLATFORM','wayland;xcb')
     app=W.QApplication([sys.argv[0]])
     ui=Console()
     signal.signal(signal.SIGTERM,lambda *_:ui.close())
