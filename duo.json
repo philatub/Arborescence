@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "outputs": [
+    {"channel": 1, "pattern": "detail"},
+    {"channel": 2, "pattern": "detail"}
+  ]
+}

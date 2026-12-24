@@ -1,0 +1,77 @@
+# Arborescence
+
+Prototype libre de vidéoprojection distribuée. Un Mac publie des images indépendantes en OMT. Un Raspberry Pi reçoit une ou deux voies en Ethernet et les présente en HDMI. L’objectif final est de desservir huit projecteurs en 1 920 × 1 080 progressif à 60,000 images/s, en SDR BT.709.
+
+**Premier essai sur Raspberry Pi 4 en attente.** Le banc Mac fonctionne en boucle locale. Il reste à qualifier le décodage, les sorties HDMI et le décalage entre projecteurs sur le matériel réel. [Mesures et protocole](ESSAIS.md).
+
+## Essai sur Mac sans réseau externe
+
+Utiliser un Mac Apple Silicon, Xcode, Git et Python 3.10 ou plus récent. La première compilation récupère les sources de Syphon et de libvmx aux révisions fixées dans le script.
+
+```sh
+bash build.sh
+python3 -m unittest discover -s tests
+python3 tests/loop.py --syphon --detail --count 2 --seconds 30
+```
+
+Deux serveurs Syphon privés produisent des mires animées. Deux clients Metal récupèrent les textures, le codec VMX les compresse et deux connexions OMT sur 127.0.0.1 les acheminent au récepteur. Les compteurs du bandeau inférieur sont relus dans les images décodées. À 30 secondes, viser 1 800 paires, aucun maintien et aucune erreur de numéro. Le test se termine seul. Il n’ouvre aucune fenêtre de projection.
+
+## Régie
+
+```sh
+python3 bridge.py --list
+python3 regie.py start duo.json
+```
+
+Dans un autre terminal, lancer le récepteur, puis envoyer si nécessaire des commandes de régie. Une seule connexion vidéo est admise par voie. Les commandes ci-dessous coupent la première image au noir, puis remettent la mire.
+
+```sh
+python3 receiver.py 127.0.0.1 1 2 --seconds 60
+python3 regie.py mode 1 0
+python3 regie.py mode 1 2
+```
+
+Une session JSON de version 1 associe de une à huit sorties à des entrées. Copier `duo.json` dans un fichier personnel `show.local.json`. Chaque objet contient `channel` et une seule des propriétés suivantes.
+
+| Entrée | Valeur | Usage |
+| --- | --- | --- |
+| `source` | libellé complet imprimé par `--list` | Flux Syphon local. La casse et le nom du serveur comptent. |
+| `movie` | chemin local d’un fichier SDR | Lecture vidéo en boucle sur le Mac, sans audio. Cadence convertie à 60, cadrage conservé avec bandes noires. |
+| `pattern` | `bars` ou `detail` | Mire générée, barre mobile et compteur par image. |
+
+Le mode fichier utilise FFmpeg. Pour une copie isolée sur Mac Apple Silicon, exécuter `python3 -m pip install --target build/tools --no-deps --only-binary=:all: imageio-ffmpeg==0.6.0`. La passerelle privilégie cette copie, puis la commande ffmpeg du PATH. La lecture commence au premier abonnement et se met en attente lors du passage en mire ou au noir. Les fichiers de plusieurs voies démarrent indépendamment. La lecture autonome sur Pi sans Mac reste à développer.
+
+Pour le direct, régler chaque application source sur 1080p60 SDR, fond opaque et une sortie Syphon distincte par voie. Sillage, MadMapper, Resolume Arena, Millumin et TouchDesigner sont des sources candidates sur Mac. Le contrôle individuel des versions et de leurs sorties reste à faire. Arborescence se compile et fonctionne indépendamment de ces applications. La passerelle lit la dernière texture BGRA8 disponible, répète l’image si nécessaire et passe au noir après 500 ms sans nouvelle texture. Un changement de format ou la perte du client peut arrêter la voie. Relancer la voie après correction. La mire intégrée sert au diagnostic, la création générative artistique peut arriver via Syphon.
+
+**OSC** utilise UDP sur 127.0.0.1, port 6600 + numéro de voie. Le message `/arborescence/1/mode` attend un entier 32 bits. 0 donne le noir, 1 rappelle la source ou le fichier configuré, 2 affiche la mire. La commande 1 est ignorée sur une voie sans source. Le superviseur centralise le lancement et les compteurs des émetteurs. Le pilotage distant de la flotte reste à intégrer. Arrêt par Ctrl-C.
+
+## Essai Ethernet
+
+Sur un réseau de test isolé, remplacer les adresses d’exemple. La première est celle de l’interface Ethernet du Mac. L’option `--lan` ouvre explicitement le flux vidéo et annonce son nom par Bonjour. Vérifier l’interface utilisée si le Mac possède plusieurs connexions. Les flux ne sont ni chiffrés ni authentifiés. Aucune découverte en mode local.
+
+```sh
+# Mac, voies 1 et 2, TCP 6501 et 6502
+python3 regie.py start duo.json --lan 192.0.2.10
+```
+
+Sur le Pi, utiliser Raspberry Pi OS 64 bits, Git, Clang, Python 3 et, pour l’affichage direct, pkg-config et libdrm-dev. Depuis une copie du dépôt sur le Pi, commencer sans écran.
+
+```sh
+bash pi/diagnostic.sh
+bash build.sh
+python3 receiver.py 192.0.2.10 1 --check --seconds 60
+python3 receiver.py 192.0.2.10 1 2 --check --seconds 60
+```
+
+L’option `--check` est réservée à la mire. Avant le test, synchroniser les horloges du Mac et du Pi sur une même référence et vérifier leur écart. Lire [le protocole HDMI](ESSAIS.md) avant d’activer `--kms`.
+
+### Deux parcours de réception
+
+- **OMT Player de référence** sur Pi 5, à essayer sur Pi 4. Utiliser le [guide amont](https://github.com/openmediatransport/omtplayer/tree/38d2947e051ee5f38282b65f95836cb1e9a6d127), .NET 10, démarrage en console et HDMI 0. Dans le navigateur de régie, ouvrir `http://ADRESSE_DU_PI:8080/` et choisir la source `NOMDUMAC (Arborescence 01)`. Vérifier le format reçu et celui retenu dans le journal. Ce parcours utilise le lecteur standard, avec sa propre gestion du temps.
+- **Récepteur expérimental Arborescence** pour les mesures et la double sortie. Il s’abonne directement aux ports fixes de la passerelle, sans installation .NET. Il attend les horodatages et le profil précis de cette passerelle. Fermer OMT Player avant de reprendre une même voie ou le contrôleur HDMI.
+
+## Sources et licences
+
+Code du projet sous [licence MIT](LICENSE). Dépendances externes compilées séparément, [Syphon Metal](https://github.com/Syphon/Syphon-Framework/tree/f4761677a45b8034a3c2069ec0f3d2553da81fba) et [libvmx](https://github.com/openmediatransport/libvmx/tree/31724bb96530325a989bc157c8e07538d6f1c4db). Conserver leurs notices et celles des composants embarqués pour une redistribution binaire. Les binaires et les médias personnels sont exclus du dépôt.
+
+La passerelle implémente le sous-ensemble vidéo du [protocole OMT 1.0](https://github.com/openmediatransport/libomtnet/blob/5395139d45cf47bf9f90364bf68f9960183e7638/PROTOCOL.md), TCP, abonnement vidéo, VMX1 SQ, sans audio, alpha, tally ni aperçu basse définition. Pour contrôler le décodage avec le [SDK officiel](https://github.com/openmediatransport/libomtnet/releases/tag/v1.0.0.19), lancer `bash tests/interop.sh /chemin/vers/Libraries/MacOS` sur Mac.
