@@ -29,7 +29,7 @@ def publish(args):
             wait_until(deadline(frame,args.fps))
             for i,pub in enumerate(pubs):
                 if pub.connected():
-                    codec.pattern(pix,w,h,i+1,frame&65535,1)
+                    codec.pattern(pix,w,h,i+1,frame&65535,not args.bars)
                     pub.send(pix,w,h,args.fps,'BGRX')
     finally:
         for pub in pubs:
@@ -112,6 +112,8 @@ def local(args):
     cmd=[sys.executable,str(ROOT/'tests/lan.py'),'127.0.0.1','127.0.0.1']
     if args.protocol=='NDI':
         cmd=[sys.executable,__file__,'publish','NDI','--name',args.name,'--count',str(args.count)]
+    if args.bars:
+        cmd.append('--bars')
     p=subprocess.Popen(cmd+['--height',str(args.height),'--fps',str(args.fps),
                             '--seconds',str(args.seconds+25)],stdout=subprocess.DEVNULL)
     try:
@@ -128,6 +130,7 @@ if __name__=='__main__':
     p=argparse.ArgumentParser()
     p.add_argument('mode',choices=['publish','measure','local'])
     p.add_argument('protocol',choices=['NDI','OMT'])
+    p.add_argument('--bars',action='store_true',help='Mire de barres à faible débit pour la source')
     p.add_argument('--host',default='127.0.0.1')
     p.add_argument('--count',type=int,choices=[1,2],default=1)
     p.add_argument('--name',default='Arbo-Mire')

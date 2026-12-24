@@ -13,7 +13,7 @@ Exécution de `python3 tests/loop.py --syphon --detail --seconds 60`. Deux mires
 
 3 600 paires disponibles à l’échéance, aucun maintien. Retard maximal du réveil logiciel de 8,314 ms. Le temps de décodage inclut le chargement du bloc VMX et la conversion en pixels sur le Mac. La mesure exclut le transfert HDMI, la latence optique et toute liaison Ethernet physique.
 
-Sur le même Mac, le récepteur indépendant libomt v1.0.0.19 a décodé et vérifié 120 images consécutives du banc privé. Le test OSC a contrôlé les pixels après sélection de la mire, passage au noir, retour au fichier et reconnexion. Le fichier objet du module KMS a été compilé pour Linux ARM64 avec les en-têtes libdrm 2.4.114. Reste à réaliser l’édition de liens et l’essai sur carte. Les huit sorties simultanées restent à tester.
+Sur le même Mac, le récepteur indépendant libomt v1.0.0.19 a décodé et vérifié 120 images consécutives du banc privé. Le test OSC a contrôlé les pixels après sélection de la mire, passage au noir, retour au fichier et reconnexion. Le fichier objet du module KMS a été compilé pour Linux ARM64 avec les en-têtes libdrm 2.4.114. L’édition de liens a ensuite été vérifiée sur le Pi 4. Le test physique HDMI reste à faire. Les huit sorties simultanées restent à tester.
 
 ## Réception OMT et NDI sur Mac M4
 
@@ -46,6 +46,46 @@ python3 tests/compare.py measure NDI --count 2
 - `python3 tests/ndi_loop.py` a contrôlé la dominante de couleur sur 20 images I420 puis 20 images BGRX. La source est une mire synthétique.
 - Avec PyQt5 hors écran, `python3 tests/mixed.py` a présenté une mire OMT en fenêtre et une mire NDI en plein écran virtuel. Le dernier relevé indiquait 29,9 i/s soumises pour chaque voie. Les deux réceptions se sont arrêtées et le contrôle de cadence a limité le 2160p à 30 i/s. La découverte peut demander une actualisation.
 - Les deux essais NDI annoncent une mire temporaire sur le réseau. Ils n’ouvrent aucune caméra.
+
+## Raspberry Pi 4 sous Trixie 64 bits
+
+Essais du 24 décembre 2026 sur un Pi 4 B rév. 1.1, 4 Go, SSD USB, système arm64 et noyau aarch64. Le Pi est relié au réseau en Ethernet Gigabit. Le Mac M4 émet en Wi-Fi. Les mesures portent sur la vidéo progressive en mémoire avant affichage. Les deux connecteurs HDMI étaient débranchés.
+
+### Même mire détaillée en 1080p30
+
+Chaque configuration est mesurée séparément pendant 15 s, après la mise en régime, avec `tests/compare.py`. Le débit inclut tout le trafic entrant sur eth0. La consommation CPU en cœurs concerne le processus de réception, toutes voies confondues.
+
+| Protocole | Voies | Images reçues par voie | Cadence par voie (i/s) | CPU (cœurs) | Débit total (Mbit/s) | Intervalle P95 (ms) |
+| --- | ---: | --- | --- | ---: | ---: | --- |
+| OMT | 1 | 450 | 30,00 | 0,879 | 109,91 | 42,18 |
+| NDI 6.4 | 1 | 451 | 30,07 | 1,338 | 117,71 | 41,06 |
+| OMT | 2 | 381 et 377 | 25,40 et 25,13 | 1,595 | 183,61 | 55,48 et 53,68 |
+| NDI 6.4 | 2 | 314 et 379 | 20,93 et 25,26 | 2,149 | 186,50 | 108,05 et 75,61 |
+
+Pour une voie, OMT laisse davantage de temps processeur disponible. Pour deux voies, aucun protocole ne tient la cadence demandée sur cette liaison. Les débits proches et les sauts de numéros côté émetteur OMT invitent à refaire l’essai sur une liaison entièrement filaire. Un seul passage ne permet pas d’attribuer tous les retards au Wi-Fi.
+
+Sur deux mires de barres mobiles en 1080p30, l’option `--bars` à l’émission réduit le débit. Les deux protocoles ont décodé 900 images par voie en 30 s. OMT a utilisé 1,289 cœur et 15,23 Mbit/s au total. NDI a utilisé 1,465 cœur et 7,60 Mbit/s. Une scène de spectacle détaillée peut demander beaucoup plus de débit. Les images NDI sont comptées au décodage sans contrôle du numéro de chaque image.
+
+### Vérification des échéances et des numéros OMT
+
+Le banc `receiver.py --check` vérifie les pixels de chaque compteur. Il attend quatre images, soit 133 ms à 30 i/s. Les résultats proviennent d’essais distincts du tableau précédent. Une image décodée après l’échéance ne peut plus servir à présenter la paire attendue.
+
+| Profil et contenu | Durée | Groupes disponibles à temps | Groupes manquants |
+| --- | ---: | ---: | ---: |
+| 1 × 1080p30, détail | 15 s | 442 / 450 | 8 |
+| 2 × 1080p30, détail | 15 s | 0 / 450 | 450 |
+| 2 × 1080p30, barres mobiles | 30 s | 900 / 900 | 0 |
+| 2 × 720p30, détail | 30 s | 900 / 900 | 0 |
+
+Les deux séquences réussies ne présentent ni saut de compteur ni erreur de pixels dans le code des mires. Pour les deux voies 1080p30 détaillées, les 365 et 386 images décodées étaient toutes en retard. Le décalage d’horloge estimé via SSH est passé de 70 à 15 ms entre deux relevés. Vérifier la référence temporelle avant un essai optique.
+
+### Décodage et caméra
+
+`python3 tests/pi_pair.py --seconds 30` rejoue en RAM deux boucles de 60 images VMX détaillées préencodées, avec deux fils de décodage par voie. Les 900 paires ont été décodées et leurs compteurs vérifiés dans la période de 33,33 ms. Le 95ᵉ centile vaut 23,65 ms, le maximum 31,62 ms. Cette mesure exclut le transport, le transfert au bureau graphique et la projection.
+
+La caméra CSI IMX477 a fourni 151 images sans erreur en boucle locale OMT en 1080p30. Le débit mesuré entre les première et dernière images atteint 30,03 i/s. Le test NDI local a contrôlé deux aplats de 20 images en I420 puis en BGRX. La caméra réelle n’a pas été diffusée sur le réseau.
+
+Le relevé le plus chaud des journaux de mesures réseau est de 47,7 °C. Le dernier contrôle du micrologiciel indique `throttled=0x0`. Aucun épisode de sous-tension ni de bridage n’a été signalé pendant les essais de ce démarrage. Les modules VMX et KMS ont été compilés et liés pour ARM64. La régie voit la caméra, le composant NDI et zéro écran physique. La sortie virtuelle NOOP du bureau est écartée. Aucun test de rémanence ou de déchirure sur écran n’a encore été réalisé.
 
 ## Première série sur Pi 4, système 32 bits
 

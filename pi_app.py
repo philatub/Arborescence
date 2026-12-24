@@ -30,7 +30,10 @@ QPushButton:disabled { background:#282f36; color:#93a1ae; }
 QPushButton:focus,QComboBox:focus,QLineEdit:focus { border:1px solid #8ceadc; }
 """
 def displays():
-    return [] if os.environ.get('ARBO_NO_SCREEN') else W.QApplication.screens()
+    if os.environ.get('ARBO_NO_SCREEN'):
+        return []
+    # The Pi desktop creates a placeholder output when both HDMI ports are unplugged.
+    return [s for s in W.QApplication.screens() if not s.name().upper().startswith('NOOP-')]
 
 
 def combo(items):
@@ -360,7 +363,7 @@ class Console(W.QWidget):
 
     def update_health(self):
         self.info=telemetry()
-        text=f"{self.info.get('temp','—')} °C    {self.info.get('mhz','—')} MHz"
+        text=f"{round(self.info['temp'],1) if 'temp' in self.info else '—'} °C    {self.info.get('mhz','—')} MHz"
         flags=self.info.get('flags')
         if flags is None:
             text+='   Alimentation inconnue'

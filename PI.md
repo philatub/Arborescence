@@ -38,6 +38,8 @@ Sélectionner la caméra USB ou la caméra sur nappe (CSI), son interface IP et 
 
 **Tout récepteur ayant accès à la source peut s’abonner à la caméra annoncée.** Utiliser un réseau de confiance et cliquer sur **Arrêter** après usage. La station ne fait aucun enregistrement. L’image seule est transmise. Les profils proposés ne sont pas tous disponibles sur chaque caméra. Si la capture échoue, vérifier `v4l2-ctl --list-formats-ext -d /dev/video0` en adaptant le numéro, ou `rpicam-vid --list-cameras` sur les systèmes récents.
 
+Sur la caméra IMX477 du Pi testé, le mode capteur 4 056 × 2 160 est annoncé à 19,58 i/s au maximum. Le choix 2160p30 reste proposé pour les autres matériels. Vérifier la cadence réelle et la définition native de chaque caméra.
+
 La caméra CSI peut se présenter en V4L2 sur Bullseye ou via les outils libcamera / rpicam sur un système récent. Les webcams UVC passent par FFmpeg. Une caméra ne peut pas toujours être ouverte simultanément par plusieurs programmes.
 
 ## Depuis un Mac Apple Silicon

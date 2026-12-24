@@ -2,7 +2,7 @@
 
 Prototype libre de vidéoprojection distribuée. Un Mac publie des images indépendantes en OMT. Un Raspberry Pi reçoit une ou deux voies en Ethernet et les présente en HDMI. L’objectif final est de desservir huit projecteurs en 1 920 × 1 080 progressif à 60,000 images/s, en SDR BT.709.
 
-**Le prototype démarre en 1080p30.** Les premiers essais du Pi 4 sous Bullseye 32 bits ont montré les limites du double décodage OMT. La qualification sous système 64 bits, les sorties HDMI et le décalage entre projecteurs restent à vérifier. [Mesures et protocole](ESSAIS.md).
+**Le prototype démarre en 1080p30.** Sur le Pi 4 sous Trixie 64 bits, deux mires OMT 1080p30 à faible débit ou deux mires détaillées 720p30 ont tenu leurs échéances pendant 30 s. Deux mires détaillées 1080p30 n’ont pas tenu la cadence sur le trajet Wi-Fi du Mac vers le Pi en Ethernet. Les sorties HDMI et le décalage entre projecteurs restent à vérifier. [Mesures et protocole](ESSAIS.md).
 
 ## Station RECEIVE et SEND
 
