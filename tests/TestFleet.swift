@@ -1,0 +1,37 @@
+import Foundation
+@main struct TestFleet {
+    static func main() throws {
+        let dir=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let f=Fleet(folder:dir)
+        defer {try? FileManager.default.removeItem(at:dir)}
+        for i in 1...4 {
+            let e=Entry(name:"Pi \(i)",host:"192.0.2.\(i)",user:"test")
+            precondition(e.valid)
+            let s=f.register(e)
+            s.connected=true
+            s.snapshot.screens=["HDMI-A-1","HDMI-A-2"]
+            for n in 0..<2 {
+                s.entry.patches[n].address="192.0.2.10:\(6500+(i-1)*2+n+1)"
+                s.entry.patches[n].display=s.snapshot.screens[n]
+                precondition(s.canStart(n))
+            }
+        }
+        f.remember("Salle")
+        precondition(f.online.count==4)
+        let first=f.stations[0],last=f.stations[3]
+        first.snapshot.lanes[0].active=true
+        first.entry.patches[0].address="live"
+        last.entry.patches[1].address="changed"
+        f.recall(f.scenes[0])
+        precondition(first.entry.patches[0].address=="live")
+        precondition(last.entry.patches[1].address=="192.0.2.10:6508")
+        let restored=Fleet(folder:dir)
+        precondition(restored.stations.count==4 && restored.scenes.count==1)
+        precondition(restored.stations[2].entry.patches[0].address=="192.0.2.10:6505")
+        let item=Found(id:"fake",name:"Nouveau",host:"192.0.2.5")
+        f.found=["a":item,"b":item]
+        precondition(f.nearby.count==1)
+        precondition(!Entry(name:"test",host:"-invalid",user:"test").valid)
+        print("OK · 4 stations simulées, 8 sorties, sauvegarde, rappel, protection des voies actives et dédoublonnage")
+    }
+}

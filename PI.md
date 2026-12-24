@@ -4,16 +4,17 @@ La station regroupe deux réceptions et une émission de caméra. Chaque voie pr
 
 ## Préparer le Pi
 
-Installer sur un Raspberry Pi 4 ou 5 avec bureau, en Ethernet. Python 3.9 minimum. Les dépendances du bureau sont PyQt5, D-Bus et GLib. Avahi sert à découvrir les sources OMT et à publier le nom de la caméra. Le codec utilise le processeur ARM et NEON. Privilégier Raspberry Pi OS 64 bits avec bureau. Le portage sur le système 32 bits du Pi 4 est expérimental.
+Installer dans `~/Arborescence` sur un Raspberry Pi 4 ou 5 avec un bureau Wayland en Ethernet. Activer SSH et ouvrir la session graphique du compte qui servira à la régie. Python 3.9 minimum. Les dépendances du bureau sont PyQt5, D-Bus et GLib. Avahi sert à découvrir les sources OMT et à publier le nom de la caméra. Le codec utilise le processeur ARM et NEON. Privilégier Raspberry Pi OS 64 bits avec bureau. Le portage sur le système 32 bits du Pi 4 est expérimental.
 
 ```sh
-sudo apt install git g++ python3-pyqt5 python3-dbus python3-gi avahi-daemon v4l-utils ffmpeg
+sudo apt install git g++ python3-pyqt5 python3-dbus python3-gi avahi-daemon v4l-utils ffmpeg qtwayland5 wlr-randr libwayland-dev libwayland-bin wayland-protocols libdrm-dev python3-picamera2
 cd ~/Arborescence
 bash build.sh
+bash pi/build-wayland.sh
 bash pi/installer.sh
 ```
 
-Le script crée l’entrée **Arborescence** dans le menu Son et vidéo de l’utilisateur. Il ne modifie ni le démarrage du Pi, ni le mode HDMI. Pour démarrer au terminal depuis la session graphique, lancer `python3 pi_app.py`.
+Le script installe un service utilisateur nommé `arborescence.service`. Il attend la session graphique Wayland et annonce la station par Avahi. Ouvrir **Arborescence** dans le menu Son et vidéo du Pi affiche le panneau du lecteur actif. Fermer ce panneau le masque. Pour les démarrages sans clavier, le bureau doit ouvrir automatiquement la session de ce compte.
 
 ## Plein écran accéléré sur Pi 4
 
@@ -61,11 +62,31 @@ Sur la caméra IMX477 du Pi testé, le mode capteur 4 056 × 2 160 est annoncé 
 
 La caméra CSI peut se présenter en V4L2 sur Bullseye ou via les outils libcamera / rpicam sur un système récent. Les webcams UVC passent par FFmpeg. Une caméra ne peut pas toujours être ouverte simultanément par plusieurs programmes.
 
-## Depuis un Mac Apple Silicon
+## Piloter plusieurs Pi depuis le Mac
 
-Ouvrir **Regie.command** dans le dossier du projet. Au premier lancement, Xcode compile l’interface SwiftUI. Saisir le compte et l’adresse du Pi dans Terminal puis s’authentifier par SSH. L’application lance sa propre session sur le Pi. Fermer au préalable la station locale si elle utilise les mêmes flux. Aucune commande d’administration n’est exposée sur un port web.
+Ouvrir **Arborescence** dans Applications. Pour reconstruire la régie avec Xcode sur un Mac Apple Silicon, exécuter `bash mac/compile.sh` puis copier `build/Arborescence.app` dans Applications. La compilation produit une signature locale. Le script historique `Regie.command` ouvre aussi l’application installée.
 
-La régie présente les écrans accessibles, les flux découverts, les choix de caméra et l’état du Pi. Sans session graphique accessible, la liste des écrans reste vide et l’émission de la caméra reste possible. Lancer une régie par Pi. Fermer la régie coupe les voies qu’elle a ouvertes.
+1. Autoriser l’accès au réseau local si macOS le demande. Les Pi équipés du service publient une annonce Bonjour `_arborescence._tcp` sur leur réseau local. Le bouton **Ajouter une station** permet également la saisie manuelle d’un nom d’hôte ou d’une adresse IPv4.
+2. Sélectionner la station trouvée, la nommer, renseigner **Compte SSH** et **Mot de passe** puis cliquer sur **Ajouter et connecter**. Au premier contact, contrôler l’empreinte de l’hôte avant de lui faire confiance. Avec une clé SSH déjà opérationnelle, laisser le mot de passe vide.
+3. **Vue générale** affiche les compteurs par station et permet de démarrer ou d’arrêter des réceptions. Les débits englobent le trafic des interfaces réseau du Pi hors boucle locale. Le compteur d’images écartées en mode direct reflète les tampons et la présentation. Il ne mesure pas toutes les pertes réseau.
+4. Dans **Sources vidéo**, cliquer sur **Actualiser** puis affecter une source à une voie libre. La **Matrice de routage** permet aussi de saisir une adresse OMT ou le nom complet d’une source NDI. Choisir le HDMI par son nom. Donner un nom à chaque projecteur si nécessaire.
+5. Dans **Synchronisation**, activer l’horloge sur les voies compatibles avant de les lancer. **Lancer les réceptions** envoie les ordres aux voies prêtes des stations en ligne. Les départs ne sont pas atomiques. La correction automatique concerne les deux sorties d’une même station. Elle ne verrouille pas le balayage entre plusieurs Pi.
+6. Dans **Configurations**, enregistrer les affectations sous un nom distinct. Le rappel remplit les réglages des voies libres sans lancer de caméra ni remplacer une voie active. Les stations et configurations sont enregistrées dans `~/Library/Application Support/Arborescence` sur le Mac.
+7. Cliquer sur une station pour accéder aux deux commandes **RECEIVE**, à **SEND** et aux **Réglages du Pi**. Le crayon permet de corriger les coordonnées de connexion, par exemple si le réseau a changé.
+
+Le compte et l’adresse restent mémorisés. Le champ sécurisé transmet le mot de passe à OpenSSH pour la connexion en cours. Les configurations ne contiennent aucun mot de passe. Une connexion SSH du même compte peut être réutilisée pendant deux minutes après sa fermeture. La reconnexion automatique fonctionne lorsqu’une clé ou une connexion existante le permet. Sinon, cliquer sur **Connecter** et saisir le mot de passe dans la régie.
+
+## Autonomie et réglages
+
+Une fermeture de la régie laisse le lecteur actif, y compris la publication d’une caméra en cours. Cliquer sur **Arrêter** avant de quitter pour interrompre une voie. La source vidéo doit continuer à émettre. Si le Mac produit les images, garder le logiciel source et l’émetteur en marche.
+
+Pour restaurer les réceptions après relance du service, lancer les voies puis choisir **Réglages du Pi → Mémoriser les réceptions actives**. Les destinations sont identifiées par le nom HDMI. Le lecteur attend les écrans et réessaie les sources mémorisées indisponibles. **Effacer le rappel** désactive le démarrage automatique des voies. La caméra ne fait jamais partie de ce rappel. Les réglages du Pi sont dans `~/.config/arborescence`. Chaque station doit avoir son propre identifiant, notamment si l’on duplique des SSD.
+
+- **Sorties HDMI** propose les modes annoncés par chaque écran, une fois les réceptions arrêtées. Confirmer sous 25 secondes ou le mode précédent sera rétabli. Un changement confirmé vaut pour la session graphique. Les réglages de démarrage du bureau restent inchangés.
+- **Réseau Ethernet** prépare le profil IPv4 de NetworkManager en DHCP ou en adressage manuel. Les modifications portent sur le profil enregistré et prennent effet à la prochaine reconnexion. Vérifier les adresses avant d’enregistrer. L’action dépend des droits du compte sur le Pi.
+- **Mettre à jour** réinstalle le lecteur inclus dans la régie sur une station 0.3 déjà préparée. La mise à jour nécessite les outils de compilation, les sources VMX locales et les dépendances Wayland. Les fichiers de la version précédente sont archivés dans `~/.local/state/arborescence`. Les mises à jour du système et du SDK NDI restent distinctes.
+
+Pour vérifier le service, utiliser `systemctl --user status arborescence` et `journalctl -b _SYSTEMD_USER_UNIT=arborescence.service`. La commande `systemctl --user disable --now arborescence` arrête les flux et désactive le lancement automatique. Ouvrir à nouveau le panneau local ou connecter la régie peut relancer le service.
 
 ## Diagnostic
 

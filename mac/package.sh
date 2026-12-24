@@ -1,0 +1,15 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+app="$PWD/build/Arborescence.app"
+res="$app/Contents/Resources"
+mkdir -p "$app/Contents/MacOS" "$res"
+cp mac/Info.plist "$app/Contents/"
+cp build/Regie "$app/Contents/MacOS/Arborescence"
+cp build/ArboAsk build/Arborescence.icns LICENSE "$res/"
+COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata -cf "$res/station.tar" \
+    pi/{station,remote,installer,update,compile,build-wayland}.sh pi/wayland.c \
+    pi_station.py pi_app.py pi_media.py pi_display.py ndi_media.py common.py bridge.py codec.cpp
+codesign --force --sign - "$res/ArboAsk"
+codesign --force --sign - "$app"
+codesign --verify --deep --strict --verbose=2 "$app"

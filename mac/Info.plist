@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleName</key><string>Arborescence</string>
+<key>CFBundleDisplayName</key><string>Arborescence</string>
+<key>CFBundleExecutable</key><string>Arborescence</string>
+<key>CFBundleIdentifier</key><string>fr.philatub.arborescence</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>0.3.0</string>
+<key>CFBundleVersion</key><string>30</string>
+<key>CFBundleIconFile</key><string>Arborescence</string>
+<key>CFBundleDevelopmentRegion</key><string>fr</string>
+<key>NSHighResolutionCapable</key><true/>
+<key>LSMinimumSystemVersion</key><string>14.0</string>
+<key>NSBonjourServices</key><array><string>_arborescence._tcp</string></array>
+<key>NSLocalNetworkUsageDescription</key><string>Repérer les stations Arborescence du réseau local et piloter leurs flux vidéo par SSH.</string>
+</dict></plist>

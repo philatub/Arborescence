@@ -1,248 +1,338 @@
 import SwiftUI
 import AppKit
 
-struct LaneState: Codable {
-    var active = false
-    var state = "Arrêté"
+let accent=Color(red:0.03,green:0.61,blue:0.57)
+let panelColor=Color(nsColor:.controlBackgroundColor)
+func number(_ x:Double?)->String { x.map{String(format:"%.1f",$0).replacingOccurrences(of:".",with:",")} ?? "—" }
+extension View {
+    func panel()->some View {
+        self.padding(16).frame(maxWidth:.infinity,alignment:.leading)
+            .background(panelColor,in:RoundedRectangle(cornerRadius:13))
+            .overlay(RoundedRectangle(cornerRadius:13).stroke(.primary.opacity(0.08)))
+    }
+    func eyebrow()->some View {self.font(.system(size:11,weight:.semibold)).tracking(1).foregroundStyle(.secondary)}
 }
-struct Snapshot: Codable {
-    var health = "", error = ""
-    var sources = [String:String](), cameras = [String:String]()
-    var screens = [String](), interfaces = [String]()
-    var ndi = [String]()
-    var ndiReady = false
-    var lanes = [LaneState(), LaneState(), LaneState()]
-}
-
-final class Remote: ObservableObject {
-    @Published var snapshot = Snapshot()
-    @Published var status = "Connexion en cours…"
-    @Published var connected = false
-    private var child: Process?
-    private var output: FileHandle?
-    private var timer: Timer?
-    private var cache = Data()
-
-    func start(_ args: [String]) {
-        guard args.count == 2 else { status = "Ouvrir la régie avec Regie.command pour joindre un Pi"; return }
-        let proc = Process(), input = Pipe(), result = Pipe()
-        proc.executableURL = URL(fileURLWithPath:"/usr/bin/ssh")
-        proc.arguments = ["-S",args[0],"-o","BatchMode=yes","-o","StrictHostKeyChecking=yes",args[1],
-                          "cd ~/Arborescence && bash pi/remote.sh"]
-        proc.standardInput = input
-        proc.standardOutput = result
-        output = input.fileHandleForWriting
-        result.fileHandleForReading.readabilityHandler = { [weak self] handle in
-            let bytes = handle.availableData
-            if bytes.isEmpty { handle.readabilityHandler = nil; return }
-            DispatchQueue.main.async { self?.receive(bytes) }
+struct Status:View {
+    @ObservedObject var s:Station
+    var body:some View {
+        HStack(spacing:6){
+            Circle().fill(s.connected ? Color.green : (s.busy || s.updating ? .orange:.secondary)).frame(width:8,height:8)
+            Text(s.online).font(.callout).foregroundStyle(.secondary)
         }
-        proc.terminationHandler = { [weak self] _ in
-            DispatchQueue.main.async {
-                self?.connected = false
-                self?.status = "Pi déconnecté · relancer la connexion SSH"
-                self?.timer?.invalidate()
+    }
+}
+struct Header<Content:View>:View {
+    let title:String,subtitle:String
+    @ViewBuilder var content:()->Content
+    var body:some View {
+        HStack(spacing:16){
+            VStack(alignment:.leading,spacing:4){
+                Text(title).font(.system(size:26,weight:.bold))
+                Text(subtitle).foregroundStyle(.secondary).textSelection(.enabled)
+            }
+            Spacer()
+            content()
+        }.padding(.bottom,5)
+    }
+}
+struct Metric:View {
+    let name,value:String
+    var body:some View {
+        VStack(alignment:.leading,spacing:5){
+            Text(name).eyebrow()
+            Text(value).monospacedDigit().font(.system(size:15,weight:.medium)).lineLimit(1).minimumScaleFactor(0.8)
+        }.frame(maxWidth:.infinity,alignment:.leading)
+    }
+}
+struct Health:View {
+    let data:Snapshot
+    var body:some View {
+        HStack(spacing:16) {
+            Metric(name:"CPU",value:number(data.cpu)+" %").frame(maxWidth:96)
+            Metric(name:"RÉCEPTION",value:number(data.rx)+" Mbit/s")
+            Metric(name:"ÉMISSION",value:number(data.tx)+" Mbit/s")
+            Metric(name:"ÉCRANS",value:String(data.screens.count)).frame(maxWidth:85)
+            VStack(alignment:.leading,spacing:5){
+                Text("PROCESSEUR").eyebrow()
+                Text(data.health).monospacedDigit().foregroundStyle(data.health.contains("Limitation") || data.health.contains("tension") ? .orange:Color.primary)
             }
         }
-        do {
-            try proc.run()
-            child = proc
-            timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
-                self?.send(["op":"status"])
-            }
-            send(["op":"status"])
-        } catch { status = error.localizedDescription }
-    }
-
-    private func receive(_ data: Data) {
-        cache.append(data)
-        while let end = cache.firstIndex(of:10) {
-            let line = Data(cache[..<end])
-            cache.removeSubrange(...end)
-            guard let s = try? JSONDecoder().decode(Snapshot.self,from:line), s.lanes.count == 3 else { continue }
-            snapshot = s
-            connected = true
-            status = s.error.isEmpty ? s.health : s.error
-        }
-    }
-
-    func send(_ args:[String:Any]) {
-        guard child?.isRunning == true, var data = try? JSONSerialization.data(withJSONObject:args) else { return }
-        data.append(10)
-        do { try output?.write(contentsOf:data) } catch { status = error.localizedDescription }
-    }
-    func stop() {
-        timer?.invalidate()
-        send(["op":"quit"])
-        try? output?.close()
     }
 }
-
-struct Row: View {
-    @ObservedObject var pi: Remote
-    let lane: Int
-    @State private var proto = "OMT"
-    @State private var address = ""
-    @State private var screen: Int = 0
-    @State private var full = false
-    @State private var sync = false
-    var body: some View {
-        let state = pi.snapshot.lanes[lane-1]
-        let sources = proto == "OMT" ? pi.snapshot.sources : Dictionary(pi.snapshot.ndi.map { ($0,$0) }, uniquingKeysWith: { first,_ in first })
-        GroupBox {
-            VStack(alignment:.leading, spacing:10) {
-                HStack {
-                    Label("RECEIVE  \(lane)", systemImage:"display").font(.headline)
-                    Spacer()
-                    Text(state.state).foregroundStyle(.secondary)
-                }
-                HStack {
-                    HStack {
-                        Picker("Protocole", selection:$proto) {
-                            Text("OMT").tag("OMT")
-                            Text("NDI").tag("NDI")
-                        }.labelsHidden().frame(width:82)
-                            .onChange(of:proto) { _,_ in address = ""; sync = false }
-                        TextField(proto == "OMT" ? "Adresse:port" : "Nom NDI complet",text:$address).frame(minWidth:165)
-                        Menu("Sources") {
-                            ForEach(sources.keys.sorted(),id:\.self) { key in
-                                Button(sources[key] ?? key) { address = key }
-                            }
-                        }.frame(width:110)
-                        Picker("Écran",selection:$screen) {
-                            if pi.snapshot.screens.isEmpty { Text("Absent").tag(0) }
-                            ForEach(pi.snapshot.screens.indices,id:\.self) { i in
-                                Text(pi.snapshot.screens[i]).tag(i)
-                            }
-                        }.frame(width:155)
-                        Toggle("Plein écran",isOn:$full)
-                    }.disabled(state.active)
-                    Spacer()
-                    Button(state.active ? "Arrêter" : "Recevoir") {
-                        if state.active { pi.send(["op":"stop","lane":lane]) }
-                        else { pi.send(["op":"receive","lane":lane,"screen":screen,"full":full,"address":address,"sync":sync,"protocol":proto]) }
-                    }.disabled(!state.active && (address.isEmpty || !pi.snapshot.screens.indices.contains(screen)))
-                    .buttonStyle(.borderedProminent).tint(state.active ? .red : .teal)
-                }
-                Toggle("Suivre l’horloge Arborescence · 4 images",isOn:$sync).disabled(state.active || proto == "NDI")
-            }.padding(9)
-        }
-        .onChange(of: pi.snapshot.screens) { _,list in
-            if !state.active && !list.isEmpty { screen = min(lane-1,list.count-1) }
+struct ActionButton:View {
+    @ObservedObject var s:Station
+    let i:Int
+    var body:some View {
+        let active=s.snapshot.lanes[i].active && s.connected
+        Button {
+            if active {s.stop(i)} else {s.start(i)}
+        } label:{
+            Label(active ? "Arrêter":(i==2 ? "Émettre":"Recevoir"),systemImage:active ? "stop.fill":"play.fill")
+                .frame(minWidth:82)
+        }.buttonStyle(.borderedProminent).tint(active ? .red:accent).disabled(!active && !s.canStart(i))
+    }
+}
+struct ProtocolChoice:View {
+    @Binding var p:Patch
+    let ready:Bool
+    var body:some View {
+        Picker("Protocole",selection:$p.proto){
+            Text("OMT").tag("OMT")
+            Text("NDI").tag("NDI").disabled(!ready)
+        }.labelsHidden().pickerStyle(.segmented).frame(width:116)
+        .onChange(of:p.proto){old,new in
+            if old != new && new=="NDI" {p.sync=false}
         }
     }
 }
-
-struct SendPanel: View {
-    @ObservedObject var pi: Remote
-    @State private var proto = "OMT"
-    @State var camera = ""
-    @State var ip = ""
-    @State var height = 1080
-    @State var rate = 30
-    var body: some View {
-        let state = pi.snapshot.lanes[2]
-        GroupBox {
-            VStack(alignment:.leading,spacing:10) {
-                HStack {
-                    Label("SEND  ·  Caméra",systemImage:"video").font(.headline)
-                    Spacer()
-                    Text(state.state).foregroundStyle(.secondary)
-                }
-                HStack {
-                    HStack {
-                        Picker("Protocole", selection:$proto) {
-                            Text("OMT").tag("OMT")
-                            Text("NDI").tag("NDI")
-                        }.labelsHidden().frame(width:82)
-                        Picker("Caméra",selection:$camera) {
-                            Text("Choisir…").tag("")
-                            ForEach(pi.snapshot.cameras.keys.sorted(),id:\.self) { k in
-                                Text(pi.snapshot.cameras[k] ?? k).tag(k)
-                            }
-                        }.labelsHidden().frame(minWidth:170)
-                        Picker("Interface",selection:$ip) {
-                            Text("Interface…").tag("")
-                            ForEach(pi.snapshot.interfaces,id:\.self) { Text($0).tag($0) }
-                        }.labelsHidden().frame(width:155).disabled(proto == "NDI")
-                        Picker("Format",selection:$height) {
-                            ForEach([480,720,1080,2160],id:\.self) { Text("\(String($0))p").tag($0) }
-                        }.labelsHidden().frame(width:100)
-                            .onChange(of:height) { _, h in if h == 2160 && rate > 30 { rate = 30 } }
-                        Picker("Cadence",selection:$rate) {
-                            ForEach(height == 2160 ? [24,25,30] : [24,25,30,50,60],id:\.self) { Text("\($0) i/s").tag($0) }
-                        }.labelsHidden().frame(width:106)
-                    }.disabled(state.active)
-                    Spacer()
-                    Button(state.active ? "Arrêter" : "Émettre") {
-                        if state.active { pi.send(["op":"stop","lane":3]) }
-                        else { pi.send(["op":"send","camera":camera,"ip":ip,"height":height,"fps":rate,"protocol":proto]) }
-                    }.buttonStyle(.borderedProminent).tint(state.active ? .red : .teal)
-                        .disabled(!state.active && (camera.isEmpty || (proto == "OMT" ? ip.isEmpty : !pi.snapshot.ndiReady)))
-                }
-                Text(proto == "NDI" ? "NDI · Interfaces automatiques. Tout récepteur ayant accès à la source peut voir la caméra." : "TCP 6510 · Sur le réseau sélectionné, tout récepteur capable de s’abonner peut voir la caméra.")
-                    .foregroundStyle(.secondary).font(.caption)
-            }.padding(9)
-        }
-    }
-}
-
-struct Dashboard: View {
-    @ObservedObject var pi: Remote
-    var body: some View {
-        VStack(alignment:.leading,spacing:13) {
+struct InputRow:View {
+    @ObservedObject var s:Station
+    @Binding var p:Patch
+    var i:Int
+    var compact=false
+    var body:some View {
+        let lane=s.snapshot.lanes[i]
+        let active=lane.active && s.connected
+        VStack(alignment:.leading,spacing:12) {
             HStack {
-                Label("Arborescence",systemImage:"point.3.connected.trianglepath.dotted").font(.title.bold())
+                Image(systemName:"display").foregroundStyle(accent).font(.title3)
+                Text(compact ? s.entry.name : "RECEIVE  \(i+1)").font(.headline)
+                if compact {Text("·  \(i+1)").foregroundStyle(.secondary)}
+                TextField("Nom du projecteur",text:$p.title).textFieldStyle(.plain).frame(maxWidth:190)
                 Spacer()
-                Text(pi.status).foregroundStyle(.secondary)
-                Button("Actualiser",systemImage:"arrow.clockwise") { pi.send(["op":"refresh"]) }.disabled(!pi.connected)
+                Text(s.connected ? lane.state : "Hors ligne").font(.callout).foregroundStyle(.secondary).lineLimit(2)
+                if active && (lane.frames ?? 0)>0 {
+                    Text("Total · \(lane.dropped ?? 0)").foregroundStyle((lane.dropped ?? 0)>0 ? .orange:.secondary)
+                }
             }
-            Text("Raspberry Pi   /   \(pi.snapshot.screens.count) écran(s)   /   \(pi.snapshot.sources.count) source(s) OMT   /   \(pi.snapshot.ndiReady ? "\(pi.snapshot.ndi.count) source(s) NDI" : "NDI indisponible")")
-                .foregroundStyle(.secondary)
-            Row(pi:pi,lane:1)
-            Row(pi:pi,lane:2)
-            SendPanel(pi:pi)
-            Text("Fermer cette régie arrête ses sorties et son émetteur sur le Pi.").font(.caption).foregroundStyle(.secondary)
-        }.padding(22).frame(minWidth:950).background(Color(nsColor:.windowBackgroundColor)).disabled(!pi.connected)
+            HStack(spacing:10){
+                Group {
+                    ProtocolChoice(p:$p,ready:s.snapshot.ndiReady)
+                    TextField(p.proto=="OMT" ? "Adresse IP:port" : "Nom complet de la source",text:$p.address)
+                        .textFieldStyle(.roundedBorder).frame(minWidth:138)
+                    Menu("Sources"){
+                        if p.proto=="OMT" {
+                            ForEach(s.snapshot.sources.keys.sorted(),id:\.self){addr in
+                                Button((s.snapshot.sources[addr] ?? addr)+"  ·  "+addr) {p.address=addr}
+                            }
+                            if s.snapshot.sources.isEmpty { Text("Aucune source OMT annoncée") }
+                        } else {
+                            ForEach(s.snapshot.ndi,id:\.self){name in Button(name){p.address=name}}
+                            if s.snapshot.ndi.isEmpty {Text("Aucune source NDI annoncée")}
+                        }
+                    }.frame(width:94)
+                    Picker("Sortie",selection:$p.display){
+                        if !s.snapshot.screens.contains(p.display) {Text(p.display.isEmpty ? "Écran" : p.display+" ?").tag(p.display)}
+                        ForEach(s.snapshot.screens,id:\.self){Text($0).tag($0)}
+                    }.labelsHidden().frame(width:117)
+                }.disabled(active)
+                ActionButton(s:s,i:i)
+            }
+            HStack(spacing:24) {
+                Toggle("Plein écran",isOn:$p.full).disabled(active)
+                Toggle("Horloge Arborescence · 4 images",isOn:$p.sync).disabled(active || p.proto=="NDI")
+                Spacer()
+                if let delay=s.snapshot.phase?[p.display],active {Text("Correction  +"+number(delay)+" ms").foregroundStyle(.secondary)}
+            }.font(.callout)
+        }.panel()
     }
 }
-
-final class Delegate:NSObject,NSApplicationDelegate,NSWindowDelegate {
-    let pi = Remote()
-    var window:NSWindow!
-    func applicationDidFinishLaunching(_ notification:Notification) {
-        window = NSWindow(contentViewController:NSHostingController(rootView:Dashboard(pi:pi)))
-        window.styleMask = [.closable,.titled,.miniaturizable,.resizable]
-        window.title="Arborescence · Régie"
-        window.center()
-        window.delegate=self
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps:true)
-        if CommandLine.arguments.count == 3 && CommandLine.arguments[1] == "--snapshot" {
-            pi.snapshot = Snapshot(health:"Test", screens:["HDMI-A-1", "HDMI-A-2"],
-                                   interfaces:["192.0.2.7"])
-            pi.status = "Simulation · 45 °C · 1500 MHz"
-            pi.connected = true
-            DispatchQueue.main.asyncAfter(deadline:.now()+0.7) {
-                guard let view=self.window.contentView,
-                    let rep=view.bitmapImageRepForCachingDisplay(in:view.bounds) else { exit(2) }
-                view.cacheDisplay(in:view.bounds,to:rep)
-                do {
-                    try rep.representation(using:.png,properties:[:])?.write(
-                        to:URL(fileURLWithPath:CommandLine.arguments[2]))
-                } catch { exit(3) }
-                NSApp.terminate(nil)
+struct CameraRow:View {
+    @ObservedObject var s:Station
+    @Binding var p:Patch
+    var body:some View {
+        let lane=s.snapshot.lanes[2]
+        VStack(alignment:.leading,spacing:12){
+            HStack {
+                Image(systemName:"video").foregroundStyle(accent).font(.title3)
+                Text("SEND  ·  Caméra").font(.headline)
+                Spacer()
+                Text(s.connected ? lane.state:"Hors ligne").foregroundStyle(.secondary)
             }
-        } else {
-            pi.start(Array(CommandLine.arguments.dropFirst()))
+            HStack(spacing:8) {
+                Group {
+                    ProtocolChoice(p:$p,ready:s.snapshot.ndiReady)
+                    Picker("Caméra",selection:$p.camera){
+                        Text("Choisir la caméra").tag("")
+                        if !p.camera.isEmpty && s.snapshot.cameras[p.camera]==nil {Text("Absente").tag(p.camera)}
+                        ForEach(s.snapshot.cameras.keys.sorted(),id:\.self) { k in Text(s.snapshot.cameras[k] ?? k).tag(k) }
+                    }.labelsHidden().frame(minWidth:140)
+                    Picker("Définition",selection:$p.height) {
+                        ForEach([480,720,1080,2160],id:\.self){Text(String($0)+"p").tag($0)}
+                    }.labelsHidden().frame(width:88).onChange(of:p.height){_,h in if h==2160 && p.fps>30 {p.fps=30}}
+                    Picker("Cadence",selection:$p.fps) {
+                        ForEach(p.height==2160 ? [24,25,30] : [24,25,30,50,60],id:\.self){Text("\($0) i/s").tag($0)}
+                    }.labelsHidden().frame(width:85)
+                }.disabled(s.connected && lane.active)
+                ActionButton(s:s,i:2)
+            }
+            HStack{
+                if p.proto=="OMT" {
+                    Picker("Interface",selection:$p.ip){
+                        if !s.snapshot.interfaces.contains(p.ip){Text("Choisir…").tag(p.ip)}
+                        ForEach(s.snapshot.interfaces,id:\.self){Text($0).tag($0)}
+                    }.frame(width:215).disabled(s.connected && lane.active)
+                }
+                Text("La caméra reste publiée après fermeture du Mac. Tout abonné autorisé par le réseau peut la voir.")
+                    .foregroundStyle(.secondary).font(.caption).fixedSize(horizontal:false,vertical:true)
+            }
+        }.panel()
+    }
+}
+struct StationCard:View {
+    @ObservedObject var s:Station
+    @EnvironmentObject var f:Fleet
+    var body:some View {
+        VStack(alignment:.leading,spacing:13){
+            HStack {
+                Image(systemName:"cpu").font(.title2).foregroundStyle(accent)
+                VStack(alignment:.leading){
+                    Text(s.entry.name).font(.headline)
+                    Text(s.entry.host).font(.callout).foregroundStyle(.secondary)
+                }
+                Status(s:s)
+                Spacer()
+                if !s.connected {
+                    Button("Connecter"){f.editor=s.entry}.disabled(s.busy || s.updating)
+                }
+                Button("Ouvrir",systemImage:"chevron.right"){f.page=s.id.uuidString}
+            }
+            if s.connected {
+                Health(data:s.snapshot)
+                Divider()
+                ForEach(0..<3,id:\.self){i in
+                    let l=s.snapshot.lanes[i]
+                    let p=s.entry.patches[i]
+                    HStack {
+                        Image(systemName:i==2 ? "video":"display").frame(width:19).foregroundStyle(l.active ? accent:.secondary)
+                        Text(i==2 ? "Caméra" : (p.title.isEmpty ? p.display:p.title)).frame(width:112,alignment:.leading)
+                        Text(p.proto).foregroundStyle(.secondary).font(.caption)
+                        Text(i==2 ? (s.snapshot.cameras[p.camera] ?? "—") : (p.address.isEmpty ? "—":p.address))
+                            .lineLimit(1).truncationMode(.middle)
+                        Spacer()
+                        Text(l.state).foregroundStyle(.secondary).font(.callout).lineLimit(1)
+                        if i<2 && l.active && (l.dropped ?? 0)>0 {Text("Total · \(l.dropped ?? 0)").font(.caption)}
+                        if i<2 || l.active { ActionButton(s:s,i:i) }
+                    }
+                }
+            }
+            if !s.alert.isEmpty {Text(s.alert).foregroundStyle(.orange).lineLimit(3).textSelection(.enabled)}
+        }.panel()
+    }
+}
+struct Settings:View {
+    @ObservedObject var s:Station
+    @State private var nic="eth0"
+    @State private var method="auto"
+    @State private var address=""
+    @State private var gateway=""
+    @State private var dns=""
+    @State private var networkAlert=false
+    @State private var updateAlert=false
+    var body:some View {
+        VStack(alignment:.leading,spacing:16){
+            VStack(alignment:.leading,spacing:10){
+                Label("Fonctionnement autonome",systemImage:"power").font(.headline)
+                Text("Les flux en cours continuent si la régie quitte. Le rappel au démarrage concerne les réceptions, jamais la caméra.").foregroundStyle(.secondary)
+                ForEach(Array((s.snapshot.startup ?? []).enumerated()),id:\.offset){_,r in
+                    Text("\(r.display ?? "HDMI")   ·   \(r.protocol ?? "OMT")   ·   \(r.address ?? "—")").monospacedDigit()
+                }
+                HStack{
+                    Button("Mémoriser les réceptions actives"){s.send(["op":"remember"])}
+                        .disabled(!s.snapshot.lanes.prefix(2).contains{$0.active})
+                    Button("Effacer le rappel"){s.send(["op":"clear"])}.disabled(s.snapshot.startup?.isEmpty != false)
+                    Spacer()
+                    Button("Afficher sur le Pi"){s.send(["op":"show"])}
+                }
+            }.panel()
+            VStack(alignment:.leading,spacing:10){
+                Label("Sorties HDMI",systemImage:"display.2").font(.headline)
+                ForEach((s.snapshot.modes ?? [:]).keys.sorted(),id:\.self){name in
+                    HStack{
+                        Text(name).frame(width:120,alignment:.leading)
+                        Text(s.snapshot.modes?[name]?.first ?? "—").monospacedDigit()
+                        Spacer()
+                        Menu("Changer de mode"){
+                            ForEach(s.snapshot.modes?[name] ?? [],id:\.self){mode in
+                                Button(mode){s.send(["op":"mode","display":name,"mode":mode])}
+                            }
+                        }.frame(width:175).disabled(s.snapshot.confirming==true || s.snapshot.lanes.prefix(2).contains{$0.active})
+                    }
+                }
+                if s.snapshot.confirming==true {
+                    HStack{Text("Retour automatique après 25 s").foregroundStyle(.orange)
+                        Button("Conserver"){s.send(["op":"confirm"])}.buttonStyle(.borderedProminent)
+                        Button("Annuler"){s.send(["op":"undo"])}
+                    }
+                } else {Text("Arrêter les réceptions avant toute modification. Mode valable pour la session graphique.").foregroundStyle(.secondary)}
+            }.panel()
+            VStack(alignment:.leading,spacing:10){
+                Label("Réseau Ethernet",systemImage:"network").font(.headline)
+                ForEach((s.snapshot.network ?? [:]).keys.sorted(),id:\.self){k in
+                    Text(k+"   ·   "+(s.snapshot.network?[k] ?? "")).textSelection(.enabled)
+                }
+                HStack{
+                    Picker("Interface",selection:$nic) {
+                        ForEach((s.snapshot.network ?? [:]).keys.sorted().filter{$0.hasPrefix("en") || $0.hasPrefix("eth")},id:\.self){Text($0).tag($0)}
+                    }.frame(width:160)
+                    Picker("IPv4",selection:$method){
+                        Text("DHCP").tag("auto");Text("Manuel").tag("manual")
+                    }.pickerStyle(.segmented).frame(width:220)
+                    Spacer()
+                    Button("Enregistrer le profil…"){networkAlert=true}.disabled(s.snapshot.network?[nic]==nil)
+                }
+                if method=="manual" {
+                    HStack{ TextField("IPv4 / préfixe",text:$address);TextField("Passerelle",text:$gateway);TextField("DNS",text:$dns) }
+                }
+                Text("La modification prendra effet à la prochaine connexion de l’interface.").foregroundStyle(.secondary)
+            }.panel().alert("Modifier la configuration Ethernet de "+s.entry.name+" ?",isPresented:$networkAlert){
+                Button("Annuler",role:.cancel){}
+                Button("Enregistrer",role:.destructive){s.send(["op":"network","nic":nic,"method":method,"address":address,"gateway":gateway,"dns":dns])}
+            }message:{Text("Une adresse ou une passerelle incorrecte peut empêcher la reconnexion. Vérifiez le réseau du Pi avant de valider.")}
+            HStack{
+                VStack(alignment:.leading){
+                    Text("Arborescence sur le Pi   ·   "+(s.snapshot.version ?? "—")).font(.headline)
+                    Text("Réinstaller les sources de la station livrées avec cette régie.").foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Mettre à jour…"){updateAlert=true}.disabled(s.anyActive || s.snapshot.confirming==true)
+            }.panel().alert("Mettre à jour la station ?",isPresented:$updateAlert){
+                Button("Annuler",role:.cancel){}
+                Button("Mettre à jour"){s.update()}
+            }message:{Text("Cette opération remplace les fichiers du lecteur et redémarre le service du Pi. Les réglages sont conservés.")}
+        }.disabled(!s.connected)
+    }
+}
+struct StationView:View {
+    @ObservedObject var s:Station
+    @State private var settings=false
+    let edit:()->Void
+    var body:some View {
+        Header(title:s.entry.name,subtitle:s.entry.target){ HStack{
+            Status(s:s)
+            Button("Modifier",systemImage:"pencil",action:edit).labelStyle(.iconOnly)
+            Button(s.connected || s.busy ? "Déconnecter":"Connecter"){
+                if s.connected || s.busy {s.disconnect()} else {edit()}
+            }.disabled(s.updating)
+        }}
+        if !s.alert.isEmpty {
+            HStack{Text(s.alert).textSelection(.enabled); Spacer(); Button("Fermer",systemImage:"xmark"){s.alert=""}.labelStyle(.iconOnly)}
+                .foregroundStyle(.orange).panel()
+        }
+        if s.connected {Health(data:s.snapshot).panel()}
+        HStack{
+            Picker("Page",selection:$settings){Text("Flux vidéo").tag(false); Text("Réglages du Pi").tag(true)}
+                .labelsHidden().pickerStyle(.segmented).frame(width:280)
+            Spacer()
+            if s.connected {
+                Text("\(s.snapshot.sources.count) OMT    \(s.snapshot.ndi.count) NDI").foregroundStyle(.secondary)
+                Button("Actualiser",systemImage:"arrow.clockwise"){s.send(["op":"refresh"])}
+            }
+        }
+        if settings {Settings(s:s)}
+        else {
+            ForEach(0..<2,id:\.self){i in InputRow(s:s,p:$s.entry.patches[i],i:i)}
+            CameraRow(s:s,p:$s.entry.patches[2])
         }
     }
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication)->Bool { true }
-    func applicationWillTerminate(_ notification:Notification) { pi.stop() }
 }
-signal(SIGPIPE,SIG_IGN)
-let app=NSApplication.shared
-let delegate=Delegate()
-app.delegate=delegate
-app.setActivationPolicy(.regular)
-app.run()

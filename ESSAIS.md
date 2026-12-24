@@ -208,3 +208,23 @@ python3 receiver.py 192.0.2.10 1 2 --check --seconds 60 --fps 60 --kms /dev/dri/
 Le [lecteur officiel](https://github.com/openmediatransport/omtplayer/blob/38d2947e051ee5f38282b65f95836cb1e9a6d127/Program.cs) utilise le premier connecteur actif. Le double affichage nécessite le récepteur expérimental. Si un Pi 4 tient deux voies avec marge et sans défaut optique, tester ensuite la synchronisation entre deux boîtiers avant d’envisager quatre décodeurs doubles. Sinon, caractériser le Pi 4 en simple sortie puis le Pi 5. Ne pas engager huit achats sur un essai Mac.
 
 Pour la distribution seule, l’hypothèse de travail exclut Mac et projecteurs. Une réserve de 400 € pour le commutateur, sa liaison 10 Gb/s et le câblage commun laisse strictement moins de 200 € par nœud simple ou 400 € par nœud double, alimentation, refroidissement, boîtier, stockage et liaisons locales compris. Il s’agit de plafonds de conception. Pour huit flux semblables à la mire mesurée, 4 × 416,81 = 1 667,24 Mbit/s utiles en moyenne. Vérifier les pointes des scènes réelles, les huit encodages simultanés et les files du commutateur sur le Mac retenu. Le choix du Mac et toute commande de matériel restent ouverts.
+
+## Régie multistation 0.3.0 et autonomie du Pi 4
+
+Vérifications du 24 décembre 2026, sur un Mac Apple Silicon et un Raspberry Pi 4 avec bureau Wayland. Les deux sorties sont restées en 1080p60. La source des deux mires était un processus distinct de la régie Mac.
+
+- L’annonce Bonjour de la station a été observée sur le Mac et la régie installée a affiché une station, deux écrans et deux réceptions OMT actives.
+- Avant la fermeture de l’application Mac, les compteurs d’images présentées indiquaient 355 et 354. Après fermeture et en l’absence de client de pilotage, ils ont atteint 931 et 930, avec le même processus de lecture sur le Pi.
+- Après mémorisation des deux routes, le redémarrage du service utilisateur seul a rappelé les deux réceptions en l’absence de la régie. Les compteurs ont repris à 206 et 205 puis atteint 710 et 709 après la reconnexion. Aucun tampon écarté n’a été relevé à ces contrôles. Le rappel a été effacé et les deux mires arrêtées en fin de test.
+- Le formulaire SSH de l’application installée a établi sa propre session sur le Pi. L’ancienne connexion du Terminal a été fermée. Le lecteur et la liaison de la régie sont restés actifs.
+- Le déploiement des sources de la station depuis l’archive du paquet Mac a été exercé par SSH. Après la coupure de la première connexion partagée, la présence de la nouvelle version, de la sauvegarde et du service actif a été contrôlée sur le Pi. Le bouton de mise à jour et la restauration en cas d’échec restent à valider de bout en bout.
+- Les modes HDMI ont été interrogés, avec un contrôle à blanc de la commande de mode courant. Le réseau et les modes effectifs n’ont pas été modifiés. Le démarrage complet du Pi et la reconnexion après une panne secteur restent à tester.
+- Les 19 tests Python passent sur le Pi. Sur le Mac, 18 passent et le test de décodage planaire ARM Linux est ignoré. Le test Swift hors ligne vérifie quatre stations et huit affectations simulées, la suppression des doublons, la conservation des voies actives et le rechargement d’une configuration. Il ne valide pas quatre Pi physiques.
+
+Pour reproduire le test de gestion des stations sur un Mac Apple Silicon avec Xcode, depuis la racine du dépôt, exécuter les commandes suivantes.
+
+```sh
+mkdir -p build/SwiftCache
+swiftc -swift-version 5 -target arm64-apple-macos14.0 -module-cache-path "$PWD/build/SwiftCache" mac/Fleet.swift tests/TestFleet.swift -o build/fleet-test
+build/fleet-test
+```

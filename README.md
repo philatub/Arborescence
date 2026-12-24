@@ -4,6 +4,10 @@ Prototype libre de vidéoprojection distribuée. Un Mac publie des images indép
 
 **Le prototype démarre en 1080p30.** Avec deux écrans 1080p60 et une liaison entièrement filaire, le Pi 4 a présenté deux mires détaillées OMT puis NDI à 30 i/s pendant 30 s via DMA-BUF. Avec deux entrées OMT et le retour caméra CSI en OMT, le Pi a tenu 30 i/s sur les trois flux pendant deux minutes. Le lecteur peut ajuster le décalage relatif des deux sorties sur les sources OMT horodatées par Arborescence. La validation longue durée et la mesure optique restent à faire. Les essais ont repris après une interruption du stockage USB dont la cause reste indéterminée. [Mesures et protocole](ESSAIS.md).
 
+## Régie Mac et stations autonomes
+
+La régie SwiftUI découvre les Pi par Bonjour. Chaque station dispose de deux réceptions, d’une émission caméra et d’un service utilisateur indépendant. La matrice prépare les affectations, les configurations mémorisent les choix et la vue générale suit les stations en ligne. La passerelle Syphon et le superviseur OSC demeurent des outils séparés.
+
 ## Station RECEIVE et SEND
 
 [Installer et utiliser la station Raspberry Pi et la régie Mac](PI.md). Deux réceptions indépendantes en fenêtre ou en plein écran et une émission de caméra USB ou CSI. Chaque voie propose OMT ou NDI. La bibliothèque NDI est facultative et fournie séparément. La passerelle Syphon émet en OMT. Les sorties graphiques Qt et le banc de mesure KMS s’utilisent séparément.
@@ -49,7 +53,7 @@ Les propriétés facultatives `height` et `fps` définissent le profil de chaque
 
 Pour le direct, régler chaque application source sur le profil choisi, par défaut 1080p30 SDR, fond opaque et une sortie Syphon distincte par voie. Sillage, MadMapper, Resolume Arena, Millumin et TouchDesigner sont des sources candidates sur Mac. Le contrôle individuel des versions et de leurs sorties reste à faire. Arborescence se compile et fonctionne indépendamment de ces applications. La passerelle lit la dernière texture BGRA8 disponible, répète l’image si nécessaire et passe au noir après 500 ms sans nouvelle texture. Un changement de format ou la perte du client peut arrêter la voie. Relancer la voie après correction. La mire intégrée sert au diagnostic, la création générative artistique peut arriver via Syphon.
 
-**OSC** utilise UDP sur 127.0.0.1, port 6600 + numéro de voie. Le message `/arborescence/1/mode` attend un entier 32 bits. 0 donne le noir, 1 rappelle la source ou le fichier configuré, 2 affiche la mire. La commande 1 est ignorée sur une voie sans source. Le superviseur centralise le lancement et les compteurs des émetteurs. La station Raspberry Pi se pilote par SSH avec une fenêtre de régie par Pi. Arrêt par Ctrl-C.
+**OSC** utilise UDP sur 127.0.0.1, port 6600 + numéro de voie. Le message `/arborescence/1/mode` attend un entier 32 bits. 0 donne le noir, 1 rappelle la source ou le fichier configuré, 2 affiche la mire. La commande 1 est ignorée sur une voie sans source. Le superviseur centralise le lancement et les compteurs des émetteurs. Ctrl-C arrête le superviseur. Sur le Mac, Arborescence.app pilote plusieurs stations par SSH dans une même fenêtre. Chaque lecteur du Pi reste actif si la régie se ferme.
 
 ## Essai Ethernet
 

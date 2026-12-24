@@ -276,6 +276,8 @@ class Lane(W.QGroupBox):
                     raise ValueError('Aucun écran actif')
                 self.clocked=self.sync.isChecked()
                 screen=screens[sid]
+                self.started_address=value
+                self.started_display=screen.name()
                 full=self.mode.currentIndex()==1
                 if (allow_direct and full and os.environ.get('WAYLAND_DISPLAY') and
                         W.QApplication.platformName().startswith('wayland') and
@@ -526,14 +528,17 @@ class Console(W.QWidget):
         except (ValueError,TypeError,KeyError) as exc:
             self.report(str(exc))
 
-    def report(self,error=''):
+    def status_data(self,error=''):
         tx=self.lanes[2]
         d=dict(health=self.health.text(),error=error,sources=self.sources,ndi=self.ndi,ndiReady=self.ndi_ready,
                screens=[s.name() for s in displays()],
                cameras={tx.source.itemData(i):tx.source.itemText(i) for i in range(tx.source.count())},
                interfaces=[tx.screen.itemData(i) for i in range(tx.screen.count())],
                lanes=[dict(active=bool(lane.job),state=lane.state.text()) for lane in self.lanes])
-        print(json.dumps(d),flush=True)
+        return d
+
+    def report(self,error=''):
+        print(json.dumps(self.status_data(error)),flush=True)
 
     def listen(self):
         try:
@@ -573,6 +578,8 @@ if __name__=='__main__':
     p.add_argument('--stdio',action='store_true')
     p.add_argument('--snapshot')
     args=p.parse_args()
+    if len(sys.argv)==1 and (Path.home()/'.config/systemd/user/arborescence.service').exists():
+        os.execv('/bin/bash',['bash',str(ROOT/'pi/station.sh'),'show'])
     if args.devices:
         print(json.dumps(setup()))
         sys.exit()

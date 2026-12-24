@@ -1,0 +1,410 @@
+import SwiftUI
+import AppKit
+import Combine
+import Darwin
+import CryptoKit
+
+struct WireRoute: Decodable {
+    var address, display, camera, ip: String?
+    var full, sync: Bool?
+    var height, fps: Int?
+    var `protocol`: String?
+}
+struct LaneState: Decodable {
+    var active=false
+    var state="Arrêté"
+    var route: WireRoute?
+    var frames, dropped: Int?
+}
+struct Snapshot: Decodable {
+    var health="", error=""
+    var sources=[String:String](), cameras=[String:String]()
+    var screens=[String](), interfaces=[String](), ndi=[String]()
+    var ndiReady=false
+    var lanes=[LaneState(), LaneState(), LaneState()]
+    var uid,hostname,version,notice:String?
+    var cpu,rx,tx:Double?
+    var phase:[String:Double]?
+    var modes:[String:[String]]?
+    var network:[String:String]?
+    var confirming:Bool?
+    var startup:[WireRoute]?
+}
+struct Patch: Codable, Equatable {
+    var proto="OMT", address="", display="", camera="", ip=""
+    var full=true, sync=false
+    var height=1080, fps=30
+    var title=""
+    mutating func apply(_ r:WireRoute) {
+        proto=r.protocol ?? "OMT"
+        address=r.address ?? ""; display=r.display ?? ""
+        full=r.full ?? true; sync=r.sync ?? false
+        camera=r.camera ?? ""; ip=r.ip ?? ""
+        height=r.height ?? 1080; fps=r.fps ?? 30
+    }
+    func command(_ i:Int) -> [String:Any] {
+        if i==2 {
+            return ["op":"send","lane":3,"protocol":proto,"camera":camera,"ip":ip,
+                    "fps":fps,"height":height]
+        }
+        return ["op":"receive","lane":i+1,"protocol":proto,"address":address,
+                "display":display,"full":full,"sync":proto=="OMT" && sync]
+    }
+}
+struct Entry: Codable, Identifiable {
+    var id=UUID()
+    var name:String
+    var host:String
+    var user:String
+    var uid=""
+    var auto=true
+    var patches=[Patch(),Patch(),Patch()]
+    var target:String { user+"@"+host }
+    var valid:Bool {
+        target.range(of:"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,62}@[A-Za-z0-9][A-Za-z0-9.-]{0,252}$",
+                     options:.regularExpression) != nil && !name.trimmingCharacters(in:.whitespaces).isEmpty
+    }
+}
+struct Found: Identifiable {
+    var id:String
+    var name:String
+    var host:String
+}
+final class Bonjour:NSObject, NetServiceBrowserDelegate, NetServiceDelegate {
+    private let browser=NetServiceBrowser()
+    private var services=[String:NetService]()
+    var change:((String,Found?)->Void)?
+    var failure:((String)->Void)?
+    func start() {
+        browser.delegate=self
+        browser.searchForServices(ofType:"_arborescence._tcp.",inDomain:"local.")
+    }
+    func netServiceBrowser(_ browser:NetServiceBrowser,didFind service:NetService,moreComing:Bool) {
+        services[service.name]=service
+        service.delegate=self
+        service.resolve(withTimeout:7)
+    }
+    func netServiceBrowser(_ browser:NetServiceBrowser,didRemove service:NetService,moreComing:Bool) {
+        services.removeValue(forKey:service.name)?.stop()
+        change?(service.name,nil)
+    }
+    func netServiceBrowser(_ browser:NetServiceBrowser,didNotSearch errorDict:[String:NSNumber]) {
+        failure?("Bonjour indisponible · vérifier l’accès au réseau local")
+    }
+    func netServiceDidResolveAddress(_ service:NetService) {
+        guard service.port==22, let data=service.txtRecordData(),
+              let bytes=NetService.dictionary(fromTXTRecord:data)["id"],
+              let uid=String(data:bytes,encoding:.utf8),
+              uid.range(of:"^[0-9a-f]{32}$",options:.regularExpression) != nil else { return }
+        var host=service.hostName?.trimmingCharacters(in:CharacterSet(charactersIn:".")) ?? ""
+        for address in service.addresses ?? [] {
+            let ip:String?=address.withUnsafeBytes { raw in
+                guard raw.count>=MemoryLayout<sockaddr_in>.size, let base=raw.baseAddress else{return nil}
+                let sa=base.assumingMemoryBound(to:sockaddr.self)
+                guard sa.pointee.sa_family==AF_INET else{return nil}
+                var text=[CChar](repeating:0,count:1025)
+                guard getnameinfo(sa,socklen_t(raw.count),&text,socklen_t(text.count),nil,0,NI_NUMERICHOST)==0 else{return nil}
+                return String(cString:text)
+            }
+            if let ip { host=ip; break }
+        }
+        guard !host.isEmpty else { return }
+        let name=service.name.components(separatedBy:" · ").first ?? host
+        change?(service.name,Found(id:uid,name:name,host:host))
+    }
+}
+let appFolder=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Arborescence")
+// One-shot pipe with a random name inside a private directory. No password in
+// process arguments, files, preferences, logs, or environment variables.
+final class SecretPipe {
+    let path:String
+    private var fd:Int32 = -1
+    init?(_ value:String) {
+        path=appFolder.appendingPathComponent("input-"+UUID().uuidString).path
+        guard !value.isEmpty,value.utf8.count<=1024,!value.contains("\n"),!value.contains("\0"),
+              mkfifo(path,0o600)==0 else{return nil}
+        fd=Darwin.open(path,O_RDWR | O_NONBLOCK | O_CLOEXEC)
+        guard fd>=0 else{unlink(path);return nil}
+        let n=value.utf8.count
+        let sent=value.withCString { Darwin.write(fd,$0,n) }
+        guard sent==n else{return nil}
+    }
+    deinit {if fd>=0 {Darwin.close(fd);unlink(path)}}
+}
+func ssh(_ entry:Entry,interactive:Bool) -> Process {
+    let proc=Process()
+    proc.executableURL=URL(fileURLWithPath:"/usr/bin/ssh")
+    let hosts=appFolder.appendingPathComponent("known_hosts").path
+    let key=SHA256.hash(data:Data(entry.target.utf8)).prefix(10).map{String(format:"%02x",$0)}.joined()
+    let path=appFolder.appendingPathComponent("s-"+key).path
+    let sock=path.utf8.count<85 ? path : "none"
+    proc.arguments=["-T","-o","ForwardAgent=no","-o","ClearAllForwardings=yes","-o","ConnectTimeout=7",
+        "-o","ServerAliveInterval=10","-o","ServerAliveCountMax=2","-o","ControlMaster=auto",
+        "-o","ControlPersist=120","-S",sock,"-o","UserKnownHostsFile=\"\(hosts)\" ~/.ssh/known_hosts",
+        "-o","NumberOfPasswordPrompts=1","-o","BatchMode="+(interactive ? "no":"yes"),
+        "-o","StrictHostKeyChecking="+(interactive ? "ask":"yes"),entry.target]
+    if let ask=Bundle.main.url(forResource:"ArboAsk",withExtension:nil) {
+        var env=ProcessInfo.processInfo.environment
+        env["SSH_ASKPASS"]=ask.path
+        env["SSH_ASKPASS_REQUIRE"]="force"
+        env["DISPLAY"]=":0"
+        env["ARBO_TARGET"]=entry.target
+        proc.environment=env
+    }
+    return proc
+}
+
+final class Station:ObservableObject, Identifiable {
+    var id:UUID { entry.id }
+    @Published var entry:Entry
+    @Published var snapshot=Snapshot()
+    @Published var connected=false
+    @Published var busy=false
+    @Published var status="Hors ligne"
+    @Published var alert=""
+    @Published var updating=false
+    var persist:(()->Void)?
+    var changed:(()->Void)?
+    private var secret:SecretPipe?
+    private var child:Process?
+    private var writer:FileHandle?
+    private var cache=Data()
+    private var timer:Timer?
+    private var pending=0
+    private var errorText=""
+    private var lastAnswer=Date()
+    private var lastNotice=""
+    private var retry:DispatchWorkItem?
+    private var dirty:AnyCancellable?
+    var anyActive:Bool { snapshot.lanes.contains{$0.active} }
+    var online:String { connected ? "En ligne" : status }
+    init(_ value:Entry) {
+        entry=value
+        dirty=$entry.dropFirst().debounce(for:.milliseconds(350),scheduler:RunLoop.main).sink { [weak self] _ in
+            self?.persist?()
+        }
+    }
+    func connect(_ interactive:Bool=true,password:String="") {
+        guard !busy,!connected,!updating,entry.valid else { return }
+        retry?.cancel()
+        busy=true; status="Connexion…"; alert=""; cache.removeAll(); errorText=""; pending=0
+        let p=ssh(entry,interactive:interactive),input=Pipe(),out=Pipe(),err=Pipe()
+        if !password.isEmpty {
+            guard let channel=SecretPipe(password) else {
+                busy=false;status="Hors ligne";alert="Canal sécurisé de saisie indisponible";return
+            }
+            secret=channel
+            p.environment?["ARBO_INPUT"]=channel.path
+            p.arguments?.insert(contentsOf:["-o","PreferredAuthentications=password"],at:0)
+        }
+        p.arguments!.append("cd ~/Arborescence && bash pi/remote.sh")
+        p.standardInput=input; p.standardOutput=out; p.standardError=err
+        writer=input.fileHandleForWriting
+        child=p
+        lastAnswer=Date()
+        out.fileHandleForReading.readabilityHandler={ [weak self,weak p] h in
+            let data=h.availableData
+            if data.isEmpty { h.readabilityHandler=nil; return }
+            DispatchQueue.main.async {
+                guard let self,let p,self.child===p else{return}
+                self.receive(data)
+            }
+        }
+        err.fileHandleForReading.readabilityHandler={ [weak self,weak p] h in
+            let data=h.availableData
+            if data.isEmpty { h.readabilityHandler=nil; return }
+            DispatchQueue.main.async {
+                guard let self,let p,self.child===p else{return}
+                self.errorText=String(decoding:data.suffix(600),as:UTF8.self).trimmingCharacters(in:.whitespacesAndNewlines)
+            }
+        }
+        p.terminationHandler={ [weak self] done in
+            DispatchQueue.main.async {
+                guard let self,self.child===done else{return}
+                let wasOnline=self.connected
+                self.cleanup()
+                self.status="Hors ligne"
+                self.alert=self.errorText.contains("Permission denied") ? "Cliquez sur Connecter pour saisir les identifiants SSH." : (self.errorText.isEmpty ? "Connexion interrompue · vérifier SSH et la station" : self.errorText)
+                if wasOnline && self.entry.auto {
+                    let work=DispatchWorkItem { [weak self] in self?.connect(false) }
+                    self.retry=work
+                    DispatchQueue.main.asyncAfter(deadline:.now()+4,execute:work)
+                }
+                self.changed?()
+            }
+        }
+        do {
+            try p.run()
+            timer=Timer.scheduledTimer(withTimeInterval:2,repeats:true) { [weak self] _ in
+                guard let self else{return}
+                if Date().timeIntervalSince(self.lastAnswer) > (self.connected ? 22 : 120) {
+                    self.disconnect(); self.alert="Délai de réponse dépassé"; return
+                }
+                if self.pending==0 { self.send(["op":"status"]) }
+            }
+            send(["op":"status"])
+        } catch { cleanup(); alert=error.localizedDescription;status="Hors ligne" }
+        changed?()
+    }
+    private func receive(_ data:Data) {
+        cache.append(data)
+        if cache.count>2_000_000 { disconnect();alert="Réponse trop longue";return }
+        while let end=cache.firstIndex(of:10) {
+            let line=Data(cache[..<end]); cache.removeSubrange(...end)
+            guard let s=try? JSONDecoder().decode(Snapshot.self,from:line),
+                  s.lanes.count==3,let uid=s.uid else {
+                disconnect(); alert="Version de station incompatible · mettre à jour le Pi"; return
+            }
+            if !entry.uid.isEmpty && entry.uid != uid {
+                disconnect();alert="Identifiant différent · vérifier le Pi";return
+            }
+            secret=nil
+            if entry.uid.isEmpty { entry.uid=uid; if entry.name==entry.host {entry.name=s.hostname ?? entry.host} }
+            for i in 0..<3 {
+                if s.lanes[i].active,let route=s.lanes[i].route {
+                    var value=entry.patches[i]; value.apply(route)
+                    if value != entry.patches[i] {entry.patches[i]=value}
+                } else if i<2 && entry.patches[i].display.isEmpty && s.screens.indices.contains(i) {
+                    entry.patches[i].display=s.screens[i]
+                } else if i==2 && entry.patches[i].ip.isEmpty && s.interfaces.count==1 {
+                    entry.patches[i].ip=s.interfaces[0]
+                }
+            }
+            pending=max(0,pending-1);lastAnswer=Date()
+            busy=false;connected=true;status="En ligne";snapshot=s
+            if !s.error.isEmpty {alert=s.error}
+            if let notice=s.notice,notice != lastNotice {
+                lastNotice=notice
+                if !notice.isEmpty {alert=notice}
+            }
+            changed?()
+        }
+    }
+    func send(_ dict:[String:Any]) {
+        guard child?.isRunning==true, var data=try? JSONSerialization.data(withJSONObject:dict),
+              data.count<65535,pending<16 else{return}
+        data.append(10)
+        do {try writer?.write(contentsOf:data);pending+=1}
+        catch {disconnect();alert=error.localizedDescription}
+    }
+    func canStart(_ i:Int)->Bool {
+        let p=entry.patches[i]
+        guard connected,!snapshot.lanes[i].active,!updating,p.proto=="OMT" || snapshot.ndiReady else{return false}
+        if i==2 {return snapshot.cameras[p.camera] != nil && (p.proto=="NDI" || snapshot.interfaces.contains(p.ip))}
+        return !p.address.isEmpty && snapshot.screens.contains(p.display)
+    }
+    func start(_ i:Int) {
+        guard canStart(i) else{return}
+        alert="";send(entry.patches[i].command(i))
+    }
+    func stop(_ i:Int) {if connected {send(["op":"stop","lane":i+1])}}
+    func disconnect() {
+        retry?.cancel()
+        send(["op":"quit"])
+        let p=child
+        cleanup()
+        if p?.isRunning==true {p?.terminate()}
+        status="Hors ligne";changed?()
+    }
+    private func cleanup() {
+        secret=nil;child=nil;timer?.invalidate();timer=nil;try? writer?.close();writer=nil
+        connected=false;busy=false;pending=0
+    }
+    func update() {
+        guard connected,!anyActive,!updating,
+              let url=Bundle.main.url(forResource:"station",withExtension:"tar") else{return}
+        let p=ssh(entry,interactive:true)
+        p.arguments!.append("cd ~/Arborescence && bash pi/update.sh")
+        let log=Pipe()
+        do {
+            p.standardInput=try FileHandle(forReadingFrom:url)
+            p.standardError=log;p.standardOutput=log
+            try p.run()
+            disconnect();updating=true;status="Mise à jour…"
+            DispatchQueue.global().async {
+                let text=String(decoding:log.fileHandleForReading.readDataToEndOfFile().suffix(900),as:UTF8.self)
+                p.waitUntilExit()
+                DispatchQueue.main.async {
+                    self.updating=false;self.connect(false)
+                    self.alert=p.terminationStatus==0 ? "Station mise à jour" : "Échec de mise à jour · "+text
+                }
+            }
+        } catch {alert=error.localizedDescription}
+    }
+}
+
+struct SceneFile:Codable { var name:String;var patches:[String:[Patch]] }
+final class Fleet:ObservableObject {
+    @Published var stations=[Station]()
+    @Published var found=[String:Found]()
+    @Published var page="overview"
+    @Published var warning=""
+    @Published var scenes=[SceneFile]()
+    let bonjour=Bonjour()
+    private var loginMode=false
+    private let storage:URL
+    private let presets:URL
+    @Published var editor:Entry?
+    var current:Station? { stations.first{$0.id.uuidString==page} }
+    var online:[Station] { stations.filter{$0.connected} }
+    var nearby:[Found] {
+        var seen=Set<String>()
+        return found.values.sorted{$0.name<$1.name}.filter { f in
+            seen.insert(f.id).inserted && !stations.contains{$0.entry.uid==f.id || $0.entry.host==f.host}
+        }
+    }
+    init(folder:URL=appFolder) {
+        storage=folder.appendingPathComponent("stations.json")
+        presets=folder.appendingPathComponent("scenes.json")
+        do {try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])}
+        catch {warning=error.localizedDescription}
+        if let data=try? Data(contentsOf:storage),let entries=try? JSONDecoder().decode([Entry].self,from:data) {
+            for e in entries where e.valid && e.patches.count==3 { _=register(e) }
+        }
+        if let data=try? Data(contentsOf:presets),let list=try? JSONDecoder().decode([SceneFile].self,from:data) {scenes=list}
+        bonjour.failure={ [weak self] in self?.warning=$0 }
+        bonjour.change={ [weak self] name,item in
+            guard let self else{return}
+            self.found[name]=item
+            if let item,let s=self.stations.first(where:{$0.entry.uid==item.id}),s.entry.auto,
+               s.entry.host==item.host && !s.connected && !s.busy && self.editor==nil && !self.loginMode && s.alert.isEmpty {s.connect(false)}
+        }
+    }
+    func start(_ args:[String]) {
+        loginMode=args==["--login"]
+        bonjour.start()
+        if args==["--login"],let first=stations.first {
+            page=first.id.uuidString
+            DispatchQueue.main.asyncAfter(deadline:.now()+0.5){self.editor=first.entry;self.loginMode=false}
+        } else {
+            for s in stations where s.entry.auto {s.connect(false)}
+        }
+    }
+    @discardableResult func register(_ e:Entry)->Station {
+        let station=Station(e)
+        station.changed={ [weak self] in self?.objectWillChange.send() }
+        station.persist={ [weak self] in self?.save() }
+        stations.append(station);return station
+    }
+    func save() {
+        do {
+            try JSONEncoder().encode(stations.map{$0.entry}).write(to:storage,options:.atomic)
+            try JSONEncoder().encode(scenes).write(to:presets,options:.atomic)
+        }catch {warning=error.localizedDescription}
+        objectWillChange.send()
+    }
+    func remember(_ name:String) {
+        var map=[String:[Patch]]()
+        for s in stations {map[s.id.uuidString]=s.entry.patches}
+        scenes.removeAll{$0.name==name}
+        scenes.append(SceneFile(name:name,patches:map));save()
+    }
+    func recall(_ scene:SceneFile) {
+        for s in stations {
+            guard let p=scene.patches[s.id.uuidString],p.count==3 else {continue}
+            for i in 0..<3 where !s.connected || !s.snapshot.lanes[i].active {s.entry.patches[i]=p[i]}
+        }
+        save()
+    }
+    func quit() {save();stations.forEach{$0.disconnect()}}
+}
