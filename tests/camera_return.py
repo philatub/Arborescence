@@ -1,4 +1,4 @@
-"""OMT camera test. No announcement, one specified peer, no image files."""
+"""Private OMT test sender and OMT/NDI return meter. No image files."""
 import argparse
 import ipaddress
 import json
@@ -35,11 +35,16 @@ def send(a):
 def receive(a):
     samples=[]
     errors=[]
+    width=profile(a.height,30)[0]
     def count(_,w,h,pts,n,d):
-        if (w,h,n,d)!=(profile(a.height,30)[0],a.height,30,1):
-            raise RuntimeError('Profil caméra inattendu')
-        samples.append((time.time(),pts))
-    src=pi_media.Stream(f'{a.pi}:{a.port}',count)
+        if (w,h)!=(width,a.height) or d<=0 or n!=30*d:
+            raise RuntimeError(f'Profil caméra inattendu · {w} × {h}, {n}/{d} i/s')
+        samples.append((time.monotonic(),time.time()))
+    if a.ndi_source:
+        import ndi_media
+        src=ndi_media.Stream(a.ndi_source,count)
+    else:
+        src=pi_media.Stream(f'{a.pi}:{a.port}',count)
     def run():
         try:
             src.run()
@@ -56,35 +61,43 @@ def receive(a):
             raise RuntimeError(errors or 'Caméra indisponible')
         print('Retour actif',flush=True)
         time.sleep(2)
-        start=time.time()
-        while not errors and time.time()-start<a.seconds:
-            time.sleep(.1)
+        start=time.monotonic()
+        wall=time.time()
+        worker.join(timeout=a.seconds)
+        if time.monotonic()<start+a.seconds:
+            raise RuntimeError(errors or 'Fin du flux avant la fin de la mesure')
     finally:
         src.stop()
         worker.join(timeout=5)
-    end=min(start+a.seconds,time.time())
-    rows=[(t,p) for t,p in samples if start<=t<end]
+    rows=[t for t,_ in samples if start<=t<start+a.seconds]
     if len(rows)<3:
         raise RuntimeError(errors or 'Retour trop court')
-    intervals=[(b[0]-x[0])*1000 for x,b in zip(rows,rows[1:])]
-    print(json.dumps(dict(start=start,end=end,frames=len(rows),fps=round(len(rows)/(end-start),2),
+    intervals=[(b-x)*1000 for x,b in zip(rows,rows[1:])]
+    print(json.dumps(dict(start=wall,end=wall+a.seconds,frames=len(rows),fps=round(len(rows)/a.seconds,2),
           p95_ms=round(statistics.quantiles(intervals,n=100,method='inclusive')[94],2),
+          p95_exclusive_ms=round(statistics.quantiles(intervals,n=100,method='exclusive')[94],2),
           max_ms=round(max(intervals),2),errors=errors)),flush=True)
     if a.times:
-        Path(a.times).write_text(json.dumps([t for t,_ in samples]))
+        Path(a.times).write_text(json.dumps([t for _,t in samples]))
 
 if __name__=='__main__':
     p=argparse.ArgumentParser()
     p.add_argument('mode',choices=('send','receive'))
-    p.add_argument('pi')
-    p.add_argument('mac')
+    p.add_argument('pi',nargs='?',help='Adresse de la station OMT')
+    p.add_argument('mac',nargs='?',help='Adresse du Mac pour le banc OMT')
+    p.add_argument('--ndi-source',help='Nom NDI complet annoncé par la station, en réception uniquement')
     p.add_argument('--seconds',type=int,required=True)
     p.add_argument('--device',default='csi:0')
     p.add_argument('--height',type=int,choices=[480,720,1080],default=1080)
     p.add_argument('--port',type=int,default=16510)
     p.add_argument('--times',help='Horodatages de réception uniquement')
     args=p.parse_args()
-    for addr in [args.pi,args.mac]:
+    if args.ndi_source is not None:
+        if args.mode!='receive' or args.pi or args.mac or not args.ndi_source.strip():
+            p.error('Pour NDI, utiliser receive --ndi-source NOM sans adresses OMT')
+    elif not args.pi or not args.mac:
+        p.error('Adresses de la station et du Mac requises pour OMT')
+    for addr in ([] if args.ndi_source else [args.pi,args.mac]):
         if not ipaddress.IPv4Address(addr).is_private or addr=='0.0.0.0':
             p.error('Adresse privée attendue')
     if not 1<=args.seconds<=300:

@@ -47,6 +47,38 @@ python3 tests/compare.py measure NDI --count 2
 - Avec PyQt5 hors écran, `python3 tests/mixed.py` a présenté une mire OMT en fenêtre et une mire NDI en plein écran virtuel. Le dernier relevé indiquait 29,9 i/s soumises pour chaque voie. Les deux réceptions se sont arrêtées et le contrôle de cadence a limité le 2160p à 30 i/s. La découverte peut demander une actualisation.
 - Les deux essais NDI annoncent une mire temporaire sur le réseau. Ils n’ouvrent aucune caméra.
 
+## Station Windows x64 et webcam USB
+
+Essais du 24 décembre 2026 avec Arborescence 0.3.1, Windows 10 21H1 et Intel Celeron N5095. Le Mac envoie par Ethernet deux mires animées distinctes en 1080p30. Le PC les reçoit dans deux fenêtres Qt de 640 × 360 sur un seul bureau 1280 × 720 à 60 Hz. En parallèle, la station renvoie au Mac la vidéo de la webcam USB « HD Camera » sélectionnée dans DirectShow. La source virtuelle NewTek est restée inutilisée.
+
+Le Mac compte les images décodées pendant 30 s après deux secondes de mise en régime. Le premier format reçu a été vérifié à chaque passage. À 30 i/s, la référence est de 900 images. Les bornes de mesure peuvent déplacer le compte d’une image. Le P95 correspond au 95ᵉ centile des intervalles entre deux décodages successifs du retour. Il ne mesure ni la latence de bout en bout ni l’écart entre les deux sorties. Le comptage ne vérifie pas l’unicité des vues du capteur.
+
+| Entrées du PC | Retour USB vers le Mac | Images sur Mac | Cadence (i/s) | Intervalle P95 (ms) | CPU global du PC, relevés ponctuels |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 2 OMT | OMT 1080p30 | 801 | 26,70 | 84,65 | 91 à 97 % |
+| 2 OMT | OMT 720p30 | 899 | 29,97 | 61,88 | 70 %, puis 86 % pendant la recherche des sources |
+| 2 NDI | NDI 1080p30 | 899 | 29,97 | 65,79 | 98 % |
+| 2 NDI | NDI 720p30 | 900 | 30,00 | 58,30 | 85 % |
+| 2 NDI | OMT 1080p30 | 898 | 29,93 | 66,89 | 97 % |
+| 2 NDI | OMT 720p30 | 899 | 29,97 | 52,59 | 79 % |
+
+Sans retour caméra, les compteurs d’images soumises à Qt indiquaient environ 29,9 à 30,0 i/s par voie en OMT et 29,5 à 30,0 en NDI. La charge globale relevée atteignait respectivement 52 à 59 % et 60 à 70 %, TeamViewer compris. Avec le retour NDI 1080p30, une voie est descendue ponctuellement à 28 i/s avec remplacement d’image. Certaines fenêtres étaient masquées par la station. Le nombre d’images effectivement présentées, le déchirement, la rémanence et la synchronisation de deux sorties restent à mesurer sur deux écrans.
+
+Pour garder de la marge sur ce PC, commencer avec deux entrées OMT 1080p30 et un retour OMT 720p30. Pour un retour 1080p30, les deux configurations avec entrées NDI approchent 30 i/s mais la charge atteint 97 à 98 %. Chaque combinaison a fait l’objet d’un seul passage court.
+
+Sur le Pi 4, le retour OMT 1080p30 atteignait 30,00 i/s avec deux entrées OMT et 21,37 i/s avec deux entrées NDI lors de la série optimisée de 30 s. Avec deux entrées NDI et le retour OMT 720p30, il atteignait 30,00 i/s. Les essais du Pi utilisent une caméra CSI et deux sorties HDMI 1080p60 en plein écran. Ces différences empêchent d’attribuer les écarts au seul processeur ou au seul protocole.
+
+### Reproduire le comptage du retour Windows
+
+Lancer les deux mires depuis le Mac comme pour le banc du Pi, puis régler les deux voies RECEIVE en fenêtre et activer SEND sur la webcam USB. Sur le Mac, exécuter la commande du protocole choisi avec les adresses de la station et du Mac ou le nom NDI exact. Remplacer les exemples et adapter `--height` à 720 ou 1080. Arrêter SEND et les deux réceptions à la fin de la série.
+
+```sh
+python3 tests/camera_return.py receive 192.0.2.20 192.0.2.10 --port 6510 --height 720 --seconds 30
+python3 tests/camera_return.py receive --ndi-source 'STATION (Caméra PC)' --height 1080 --seconds 30
+```
+
+Le compteur reprend la méthode de la sonde utilisée pendant les essais Windows et vérifie désormais le profil de chaque image. Utiliser `p95_exclusive_ms` pour comparer au tableau Windows. Le champ historique `p95_ms` conserve le calcul inclusif. Aucun fichier image n’est créé.
+
 ## Pi 4 en Ethernet Gigabit avec deux écrans 1080p60
 
 Le Mac M4 et le Pi 4 sont reliés en Ethernet à 1 Gbit/s duplex intégral. Les deux écrans annoncent 720p60 comme mode préféré et acceptent le 1080p60. Le bureau Wayland est étendu sur HDMI-A-1 et HDMI-A-2 en 1 920 × 1 080 à 60 Hz. Les mires détaillées et le retour caméra demandent chacun 1 920 × 1 080 à 30 i/s. Chaque relevé dure 30 s après la mise en régime.

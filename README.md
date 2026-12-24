@@ -14,7 +14,7 @@ La régie SwiftUI découvre les Pi par Bonjour. Chaque station dispose de deux r
 
 ## Station Windows x64
 
-[Guide du prototype Windows](windows/LISEZ-MOI.txt). Depuis le Mac, la commande `bash windows/build.sh` compile le lanceur et le codec Intel, puis assemble `build/Arborescence-Windows-x64.zip`. La régie 0.3.1 propose le choix du système dans la fiche de la station. Le lecteur Windows utilise Qt pour les deux sorties et DirectShow pour la caméra. Le calage DMA-BUF et les réglages système du Pi restent propres à Linux. Les performances sur PC restent à mesurer.
+[Guide du prototype Windows](windows/LISEZ-MOI.txt). Depuis le Mac, la commande `bash windows/build.sh` compile le lanceur et le codec Intel, puis assemble `build/Arborescence-Windows-x64.zip`. La régie 0.3.1 propose le choix du système dans la fiche de la station. Le lecteur Windows utilise Qt pour les deux sorties et DirectShow pour la caméra. Le calage DMA-BUF et les réglages système du Pi restent propres à Linux. Les [essais sur Celeron N5095](ESSAIS.md#station-windows-x64-et-webcam-usb) couvrent deux réceptions en fenêtre et un retour caméra simultané. Deux sorties physiques restent à tester sur ce PC.
 
 ## Essai sur Mac sans réseau externe
 
