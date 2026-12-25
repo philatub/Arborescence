@@ -339,12 +339,27 @@ struct StationView:View {
     @ObservedObject var s:Station
     @State private var settings=false
     let edit:()->Void
+    private var desktop:URL? {
+        guard s.entry.uid.range(of:"^[0-9a-f]{32}$",options:.regularExpression) != nil else{return nil}
+        let url=FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/Bureaux LAN")
+            .appendingPathComponent(s.entry.uid+".bureau")
+        return FileManager.default.fileExists(atPath:url.path) ? url : nil
+    }
     var body:some View {
         Header(title:s.entry.name,subtitle:s.entry.target){ HStack{
             Status(s:s)
+            if let desktop {
+                Button("Voir l’écran",systemImage:"desktopcomputer") {
+                    NSWorkspace.shared.open([desktop],withApplicationAt:URL(fileURLWithPath:"/Applications/Bureaux LAN.app"),
+                                            configuration:NSWorkspace.OpenConfiguration()) { _,error in
+                        if let error {DispatchQueue.main.async {s.alert=error.localizedDescription}}
+                    }
+                }
+            }
             Button("Modifier",systemImage:"pencil",action:edit).labelStyle(.iconOnly)
-            Button(s.connected || s.busy ? "Déconnecter":"Connecter"){
-                if s.connected || s.busy {s.disconnect()} else {edit()}
+            Button(s.waiting ? "Annuler la reconnexion" : (s.connected || s.busy ? "Déconnecter":"Connecter")){
+                if s.connected || s.busy || s.waiting {s.disconnect()} else {edit()}
             }.disabled(s.updating)
         }}
         if !s.alert.isEmpty {

@@ -16,6 +16,16 @@ bash pi/installer.sh
 
 Le script installe un service utilisateur nommé `arborescence.service`. Il attend la session graphique Wayland et annonce la station par Avahi. Ouvrir **Arborescence** dans le menu Son et vidéo du Pi affiche le panneau du lecteur actif. Fermer ce panneau le masque. Pour les démarrages sans clavier, le bureau doit ouvrir automatiquement la session de ce compte.
 
+Pour afficher aussi le panneau à chaque démarrage du service, depuis le dossier d’installation standard `~/Arborescence`, exécuter les commandes suivantes dans la session du Pi.
+
+```sh
+install -m 600 pi/arborescence-panel.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now arborescence-panel.service
+```
+
+Le panneau attend le moteur et utilise sa connexion locale. Il n’ouvre aucune caméra. Pour retrouver le fonctionnement en arrière-plan, utiliser `systemctl --user disable --now arborescence-panel.service`.
+
 ## Plein écran accéléré sur Pi 4
 
 Pour le système Trixie arm64 avec bureau Wayland, utiliser deux écrans étendus configurés en 1 920 × 1 080 à 60 Hz, échelle 1. Installer les dépendances suivantes et compiler depuis le dépôt.

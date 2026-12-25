@@ -31,7 +31,7 @@ struct EditStation:View {
             if let found=f.found.values.first(where:{$0.id==e.uid}),found.host != e.host {
                 Button("Adopter l’adresse annoncée · "+found.host){e.host=found.host}
             }
-            Toggle("Reconnecter au lancement si SSH le permet",isOn:$e.auto)
+            Toggle("Connexion SSH au lancement et après une coupure",isOn:$e.auto)
             Text("Le mot de passe sert uniquement à cette connexion. Il n’est pas enregistré sur le Mac.").font(.callout).foregroundStyle(.secondary)
             if duplicate {Text("Cette station est déjà enregistrée.").foregroundStyle(.orange)}
             HStack{
@@ -43,7 +43,7 @@ struct EditStation:View {
                 Button(existing==nil ? "Ajouter et connecter":(existing?.connected==true ? "Enregistrer":"Connecter")) {
                     let s:Station
                     if let old=existing {
-                        if old.entry.target != e.target {old.disconnect()}
+                        if old.entry.target != e.target || old.busy || old.waiting {old.disconnect()}
                         e.patches=old.entry.patches
                         old.entry=e;s=old
                     } else {s=f.register(e)}

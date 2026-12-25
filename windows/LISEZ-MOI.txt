@@ -12,6 +12,13 @@ Lancer Diagnostic.cmd pour tester la mire OMT locale, vérifier les écrans et
 recenser les caméras. Lancer Arborescence.exe dans la session de bureau.
 En cas de problème, Console.cmd permet de lire les messages de démarrage.
 
+Pour lancer la station à chaque ouverture de session, créer un raccourci
+vers Arborescence.exe dans le dossier shell:startup du compte concerné.
+Vérifier le statut Activé dans le Gestionnaire des tâches, onglet Démarrage.
+Si la machine doit ouvrir le bureau sans intervention, configurer séparément
+l’ouverture de session Windows. Toute personne ayant accès à la machine
+peut alors utiliser cette session à la mise sous tension.
+
 Pour deux écrans indépendants, choisir Étendre dans Windows avec Windows + P.
 Régler les fréquences dans les paramètres d’affichage de Windows.
 Dans RECEIVE, choisir le protocole, une source, un écran et le mode de sortie.

@@ -1,6 +1,24 @@
 import Foundation
 @main struct TestFleet {
     static func main() throws {
+        var retries=SSHRetry()
+        for seconds in [4,8,16,32,60,60] {
+            precondition(retries.next("Connection refused")==seconds)
+        }
+        retries.reset()
+        precondition(retries.next("Connection timed out")==4)
+        for error in ["Permission denied (publickey,password).","Host key verification failed.","REMOTE HOST IDENTIFICATION HAS CHANGED!"] {
+            precondition(retries.next(error)==nil)
+            precondition(retries.next("")==nil)
+            retries.reset()
+        }
+        let station=Station(Entry(name:"Test",host:"192.0.2.1",user:"test"))
+        precondition(station.canReconnect)
+        station.entry.auto=false
+        precondition(!station.canReconnect)
+        station.entry.auto=true
+        station.disconnect()
+        precondition(!station.canReconnect)
         var old=Patch()
         old.sync=true
         let legacy=try JSONDecoder().decode(Patch.self,from:JSONEncoder().encode(old))

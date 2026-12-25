@@ -8,6 +8,10 @@ Prototype libre de vidéoprojection distribuée. Un Mac publie des images indép
 
 La régie SwiftUI découvre les Pi par Bonjour. Chaque station dispose de deux réceptions, d’une émission caméra et d’un service utilisateur indépendant. La matrice prépare les affectations, les configurations mémorisent les choix et la vue générale suit les stations en ligne. La passerelle Syphon et le superviseur OSC demeurent des outils séparés.
 
+La régie se reconnecte en SSH aux stations dont la connexion automatique est activée. Après une coupure, elle réessaie après 4, 8, 16 et 32 secondes, puis toutes les minutes. Une déconnexion volontaire suspend les tentatives. Une erreur de clé ou d’identifiants demande une vérification. Pour les stations équipées de clés dédiées, la régie peut remplacer l’adresse IPv4 initiale par le nom local après vérification de la station.
+
+Pour afficher le bureau sans lancer la régie, utiliser [Bureaux LAN](mac/Bureaux/README.md). Le bouton **Voir l’écran** ouvre le même profil depuis la fiche station.
+
 ## Réserve de réception en OMT et NDI
 
 Dans **Synchronisation** ou sur chaque voie **RECEIVE**, arrêter la voie, choisir la latence puis relancer la réception. Le réglage fait partie des configurations de la régie et des réceptions mémorisées pour le démarrage autonome. La version 0.3.2 est nécessaire sur chaque station.

@@ -77,6 +77,17 @@ struct Entry: Codable, Identifiable {
     var auto=true
     var patches=[Patch(),Patch(),Patch()]
     var target:String { user+"@"+host }
+    // Provisioned only after out-of-band verification of the server key.
+    var identity:URL? {
+        guard uid.range(of:"^[0-9a-f]{32}$",options:.regularExpression) != nil else{return nil}
+        let file=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".ssh/arborescence-"+uid)
+        return FileManager.default.fileExists(atPath:file.path+".host") ? file : nil
+    }
+    mutating func adoptLANName(_ name:String?,addresses:[String]) {
+        guard identity != nil,let name,addresses.contains(host),
+              name.range(of:"^[a-zA-Z0-9][a-zA-Z0-9-]{0,62}$",options:.regularExpression) != nil else{return}
+        host=name.lowercased()+".local"
+    }
     var valid:Bool {
         target.range(of:"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,62}@[A-Za-z0-9][A-Za-z0-9.-]{0,252}$",
                      options:.regularExpression) != nil && !name.trimmingCharacters(in:.whitespaces).isEmpty
@@ -154,14 +165,20 @@ func ssh(_ entry:Entry,interactive:Bool) -> Process {
     let proc=Process()
     proc.executableURL=URL(fileURLWithPath:"/usr/bin/ssh")
     let hosts=appFolder.appendingPathComponent("known_hosts").path
-    let key=SHA256.hash(data:Data(entry.target.utf8)).prefix(10).map{String(format:"%02x",$0)}.joined()
+    let key=SHA256.hash(data:Data((entry.target+(entry.identity?.lastPathComponent ?? "")).utf8)).prefix(10).map{String(format:"%02x",$0)}.joined()
     let path=appFolder.appendingPathComponent("s-"+key).path
     let sock=path.utf8.count<85 ? path : "none"
-    proc.arguments=["-T","-o","ForwardAgent=no","-o","ClearAllForwardings=yes","-o","ConnectTimeout=7",
+    var trust=["-o","UserKnownHostsFile=\"\(hosts)\" ~/.ssh/known_hosts","-o","StrictHostKeyChecking="+(interactive ? "ask":"yes")]
+    if let id=entry.identity {
+        trust=["-4","-F","/dev/null","-i",id.path,"-o","IdentitiesOnly=yes","-o","StrictHostKeyChecking=yes",
+               "-o","HostKeyAlias="+id.lastPathComponent,"-o","UserKnownHostsFile=\"\(id.path).host\"",
+               "-o","GlobalKnownHostsFile=/dev/null","-o","UpdateHostKeys=no"]
+    }
+    proc.arguments=trust+["-T","-o","ForwardAgent=no","-o","ClearAllForwardings=yes","-o","ConnectTimeout=7",
         "-o","ServerAliveInterval=10","-o","ServerAliveCountMax=2","-o","ControlMaster=auto",
-        "-o","ControlPersist=120","-S",sock,"-o","UserKnownHostsFile=\"\(hosts)\" ~/.ssh/known_hosts",
+        "-o","ControlPersist=120","-S",sock,
         "-o","NumberOfPasswordPrompts=1","-o","BatchMode="+(interactive ? "no":"yes"),
-        "-o","StrictHostKeyChecking="+(interactive ? "ask":"yes"),entry.target]
+        entry.target]
     if let ask=Bundle.main.url(forResource:"ArboAsk",withExtension:nil) {
         var env=ProcessInfo.processInfo.environment
         env["SSH_ASKPASS"]=ask.path
@@ -171,6 +188,21 @@ func ssh(_ entry:Entry,interactive:Bool) -> Process {
         proc.environment=env
     }
     return proc
+}
+
+struct SSHRetry {
+    private(set) var paused=false
+    private var delay=4
+    mutating func pause() { paused=true; delay=4 }
+    mutating func reset() { paused=false; delay=4 }
+    mutating func next(_ error:String)->Int? {
+        let fatal=["permission denied","authentication failed","host key verification failed",
+                   "host identification has changed","bad configuration option","too many authentication failures"]
+        if fatal.contains(where:error.lowercased().contains) { pause() }
+        guard !paused else {return nil}
+        defer {delay=min(60,delay*2)}
+        return delay
+    }
 }
 
 final class Station:ObservableObject, Identifiable {
@@ -194,6 +226,19 @@ final class Station:ObservableObject, Identifiable {
     private var lastAnswer=Date()
     private var lastNotice=""
     private var retry:DispatchWorkItem?
+    var waiting:Bool {retry != nil}
+    private var policy=SSHRetry()
+    var canReconnect:Bool {entry.auto && !policy.paused && !busy && !connected && !updating}
+    private func retryLater() {
+        guard canReconnect,let seconds=policy.next(errorText) else {return}
+        status="Nouvel essai à "+Date().addingTimeInterval(Double(seconds)).formatted(date:.omitted,time:.standard)
+        let work=DispatchWorkItem { [weak self] in
+            guard let self,self.canReconnect else{return}
+            self.connect(false)
+        }
+        retry=work
+        DispatchQueue.main.asyncAfter(deadline:.now()+Double(seconds),execute:work)
+    }
     private var dirty:AnyCancellable?
     var anyActive:Bool { snapshot.lanes.contains{$0.active} }
     var online:String { connected ? "En ligne" : status }
@@ -205,7 +250,8 @@ final class Station:ObservableObject, Identifiable {
     }
     func connect(_ interactive:Bool=true,password:String="") {
         guard !busy,!connected,!updating,entry.valid else { return }
-        retry?.cancel()
+        if interactive {policy.reset()}
+        retry?.cancel();retry=nil
         busy=true; status="Connexion…"; alert=""; cache.removeAll(); errorText=""; pending=0
         let p=ssh(entry,interactive:interactive),input=Pipe(),out=Pipe(),err=Pipe()
         if !password.isEmpty {
@@ -244,11 +290,7 @@ final class Station:ObservableObject, Identifiable {
                 self.cleanup()
                 self.status="Hors ligne"
                 self.alert=self.errorText.contains("Permission denied") ? "Cliquez sur Connecter pour saisir les identifiants SSH." : (self.errorText.isEmpty ? "Connexion interrompue · vérifier SSH et la station" : self.errorText)
-                if wasOnline && self.entry.auto {
-                    let work=DispatchWorkItem { [weak self] in self?.connect(false) }
-                    self.retry=work
-                    DispatchQueue.main.asyncAfter(deadline:.now()+4,execute:work)
-                }
+                if wasOnline || !interactive {self.retryLater()} else {self.policy.pause()}
                 self.changed?()
             }
         }
@@ -257,7 +299,7 @@ final class Station:ObservableObject, Identifiable {
             timer=Timer.scheduledTimer(withTimeInterval:2,repeats:true) { [weak self] _ in
                 guard let self else{return}
                 if Date().timeIntervalSince(self.lastAnswer) > (self.connected ? 22 : 120) {
-                    self.disconnect(); self.alert="Délai de réponse dépassé"; return
+                    self.transportLost("Délai de réponse dépassé"); return
                 }
                 if self.pending==0 { self.send(["op":"status"]) }
             }
@@ -278,7 +320,9 @@ final class Station:ObservableObject, Identifiable {
                 disconnect();alert="Identifiant différent · vérifier la station";return
             }
             secret=nil
+            policy.reset()
             if entry.uid.isEmpty { entry.uid=uid; if entry.name==entry.host {entry.name=s.hostname ?? entry.host} }
+            if !connected && entry.identity != nil {entry.adoptLANName(s.hostname,addresses:s.interfaces)}
             for i in 0..<3 {
                 if s.lanes[i].active,let route=s.lanes[i].route {
                     var value=entry.patches[i]; value.apply(route)
@@ -304,7 +348,7 @@ final class Station:ObservableObject, Identifiable {
               data.count<65535,pending<16 else{return}
         data.append(10)
         do {try writer?.write(contentsOf:data);pending+=1}
-        catch {disconnect();alert=error.localizedDescription}
+        catch {transportLost(error.localizedDescription)}
     }
     func canStart(_ i:Int)->Bool {
         let p=entry.patches[i]
@@ -317,9 +361,17 @@ final class Station:ObservableObject, Identifiable {
         alert="";send(entry.patches[i].command(i))
     }
     func stop(_ i:Int) {if connected {send(["op":"stop","lane":i+1])}}
+    private func transportLost(_ reason:String) {
+        let p=child
+        cleanup()
+        if p?.isRunning==true {p?.terminate()}
+        status="Hors ligne";alert=reason
+        retryLater()
+        changed?()
+    }
     func disconnect() {
-        retry?.cancel()
-        send(["op":"quit"])
+        retry?.cancel();retry=nil
+        policy.pause()
         let p=child
         cleanup()
         if p?.isRunning==true {p?.terminate()}
@@ -344,7 +396,7 @@ final class Station:ObservableObject, Identifiable {
                 let text=String(decoding:log.fileHandleForReading.readDataToEndOfFile().suffix(900),as:UTF8.self)
                 p.waitUntilExit()
                 DispatchQueue.main.async {
-                    self.updating=false;self.connect(false)
+                    self.updating=false;self.policy.reset();self.connect(false)
                     self.alert=p.terminationStatus==0 ? "Station mise à jour" : "Échec de mise à jour · "+text
                 }
             }
@@ -385,8 +437,8 @@ final class Fleet:ObservableObject {
         bonjour.change={ [weak self] name,item in
             guard let self else{return}
             self.found[name]=item
-            if let item,let s=self.stations.first(where:{$0.entry.uid==item.id}),s.entry.auto,
-               s.entry.host==item.host && !s.connected && !s.busy && self.editor==nil && !self.loginMode && s.alert.isEmpty {s.connect(false)}
+            if let item,let s=self.stations.first(where:{$0.entry.uid==item.id}),s.canReconnect,
+               s.entry.host==item.host && self.editor==nil && !self.loginMode {s.connect(false)}
         }
     }
     func start(_ args:[String]) {

@@ -1,0 +1,11 @@
+[Unit]
+Description=Arborescence - afficher le panneau de la station
+After=arborescence.service
+PartOf=arborescence.service
+[Service]
+Type=oneshot
+WorkingDirectory=%h/Arborescence
+ExecStart=/bin/bash -c 'for i in {1..120}; do if test -S "%t/arborescence.sock" && /usr/bin/python3 -B pi_station.py show; then exit 0; fi; sleep 1; done; exit 1'
+TimeoutStartSec=140
+[Install]
+WantedBy=arborescence.service
