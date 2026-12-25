@@ -14,10 +14,11 @@ rt=dest/'runtime'
 files=['pi_station','pi_app','pi_display','pi_media','ndi_media','bridge','common']
 for f in files:
     shutil.copy(f+'.py',rt)
-for f in ('win_media.py','diagnostic.py'):
+for f in ('win_media.py','win_display.py','diagnostic.py','bench_x64.py'):
     shutil.copy(Path('windows',f),rt)
 shutil.copy(w/'out/Arborescence.exe',dest)
 shutil.copy(w/'out/libarbo.dll',rt/'build')
+shutil.copy(w/'out/arbo_render.dll',rt/'build')
 shutil.copy('build/VMX.txt',dest)
 shutil.copy('LICENSE',dest)
 shutil.copy('windows/LISEZ-MOI.txt',dest)

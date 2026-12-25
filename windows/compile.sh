@@ -23,12 +23,27 @@ change('vmxcodec.cpp','!__builtin_cpu_supports("bmi2")','false')
 for a,b in [('__lzcnt64(', 'arbo_lz64('),('__lzcnt(', 'arbo_lz32(')]:
     change('vmxcodec_common.h',a,b)
 change('vmxcodec_x86.cpp','_tzcnt_u64(', 'arbo_tz64(')
+# Keep the last partition on the calling thread. This removes one thread
+# wakeup and join per image without changing slice order or output bytes.
+for op in ('Decode','Encode'):
+    path=src/'vmxcodec.cpp'
+    code=path.read_text()
+    start=code.index('inline void VMX_'+op+'Planes(')
+    end=code.index('\n}',start)
+    body=code[start:end]
+    assert body.count('i < numThreads;')==2 and body.count('->Join()')==1
+    body=body.replace('i < numThreads;', 'i < numThreads - 1;')
+    body=body.replace('if (i == numThreads - 1) count = totalSlices - (i * slicesPerThread);','')
+    pos=body.rindex('for (int i = 0;')
+    body=body[:pos]+f'int first = (numThreads-1)*slicesPerThread;\n\tVMX_{op}Slices(instance, first, totalSlices-first);\n\t'+body[pos:]
+    path.write_text(code[:start]+body+code[end:])
 PY
 zig() { "$W/tools/bin/python" -m ziglang "$@"; }
 for f in vmxcodec_avx2 vmxcodec_x86 vmxcodec codec; do
-  flags=(-msse4.2)
+  flags=(-msse4.2 -mtune=tremont)
   if [[ "$f" = vmxcodec_avx2 ]]; then flags=(-mavx2 -mbmi -mbmi2 -mlzcnt); fi
   zig c++ -target x86_64-windows-gnu -O3 -std=c++17 -fdeclspec "${flags[@]}" -include "$W/src/cpu.h" -c "$W/src/$f.cpp" -o "$W/$f.o"
 done
 zig c++ -target x86_64-windows-gnu -O3 -s -shared "$W"/{vmxcodec_avx2,vmxcodec_x86,vmxcodec,codec}.o -o "$W/out/libarbo.dll"
 zig cc -target x86_64-windows-gnu -O2 -s -municode -Wl,--subsystem,windows windows/launcher.c -o "$W/out/Arborescence.exe"
+zig c++ -target x86_64-windows-gnu -O3 -std=c++17 -msse4.2 -s -shared windows/render.cpp -ld3d11 -luser32 -o "$W/out/arbo_render.dll"

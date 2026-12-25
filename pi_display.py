@@ -3,7 +3,7 @@ import ctypes as C
 from collections import deque
 from functools import lru_cache
 import time
-from common import I,P,ROOT,native,index,stamp
+from common import I,P,ROOT,native,Playout
 
 W,H=1920,1080
 U64=C.c_uint64
@@ -23,15 +23,15 @@ class ScanPhase:
             self.errors.clear()
             self.until=0
 
-    def observe(self,name,due,ns):
+    def observe(self,name,due,ns,reserve=4):
         self.offset.setdefault(name,0)
         if due<self.until:
             return
-        prev=self.pending.pop(due,None)
+        prev=self.pending.pop((reserve,due),None)
         if not prev or prev[0]==name:
             if len(self.pending)>=12:
                 del self.pending[next(iter(self.pending))]
-            self.pending[due]=name,ns
+            self.pending[reserve,due]=name,ns
             return
         other,t=prev
         a,b=sorted((name,other))
@@ -64,12 +64,13 @@ def library():
     return lib
 
 class Direct:
-    def __init__(self,name,clocked=False,yuv=False,probe=False,planar=False,hz=0):
+    def __init__(self,name,clocked=False,yuv=False,probe=False,planar=False,hz=0,frames=None):
         self.screen=name
         self.deadlines={}
-        self.align=clocked and abs(hz-60)<.01
+        self.align=clocked and frames!=0 and abs(hz-60)<.01
         self.lib=library()
-        self.clk=clocked
+        self.playout=Playout((4 if clocked else 0) if frames is None else frames,clocked)
+        self.clk=self.playout.clocked
         self.yuv=yuv
         self.probe=probe
         self.fallback=False
@@ -104,12 +105,6 @@ class Direct:
             self.ptr=None
 
     def write(self,src,stride,pts,num,den,codec=None,length=0):
-        due=0
-        if self.clk:
-            pos=index(pts,num)
-            if den!=1 or num not in (24,25,30,50,60) or stamp(pos,num)!=pts or abs(time.time_ns()-100*pts)>10**9:
-                raise ValueError('Horloge incompatible')
-            due=(pos+4)*10**9//num
         slot=I()
         dst=self.lib.begin(self.ptr,C.byref(slot))
         if not dst:
@@ -143,7 +138,8 @@ class Direct:
         finally:
             if self.lib.end(self.ptr,slot.value):
                 raise RuntimeError('Synchronisation DMA-BUF impossible')
-        self.ready.append((due,slot.value,tag,self.align and num==30))
+        due=self.playout.due(pts,num,den)
+        self.ready.append((due,slot.value,tag,self.align and num==30,time.monotonic_ns()))
         self.samples+=1
 
     def pump(self):
@@ -156,15 +152,15 @@ class Direct:
             if ns:
                 self.presented+=1
                 if due:
-                    phase.observe(self.screen,due,ns)
+                    phase.observe(self.screen,due,ns,self.playout.frames)
             else:
                 self.discarded+=1
             if self.probe:
                 self.feedback.append((tag,ns,flags))
-        target=time.time_ns()
+        target=self.playout.now()
         item=None
         while self.ready:
-            due,_,_,align=self.ready[0]
+            due,_,_,align,_=self.ready[0]
             if due+(phase.offset.get(self.screen,0) if align else 0)>target:
                 break
             if item is not None:
@@ -172,12 +168,13 @@ class Direct:
                 self.dropped+=1
             item=self.ready.popleft()
         if item:
-            due,slot,tag,align=item
+            due,slot,tag,align,ready=item
             if align:
                 # The probe uses a wrapping 20-bit counter. Keep only in-flight tags.
                 if len(self.deadlines)>=32:
                     del self.deadlines[next(iter(self.deadlines))]
                 self.deadlines[tag]=due
+            self.playout.submitted(ready)
             if self.lib.submit(self.ptr,slot,tag):
                 raise RuntimeError('Sortie Wayland indisponible')
         return 0

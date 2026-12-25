@@ -18,6 +18,9 @@ struct Status:View {
         HStack(spacing:6){
             Circle().fill(s.connected ? Color.green : (s.busy || s.updating ? .orange:.secondary)).frame(width:8,height:8)
             Text(s.online).font(.callout).foregroundStyle(.secondary)
+            if s.connected, let version=s.snapshot.version, !version.isEmpty {
+                Text("·  "+version).font(.callout).monospacedDigit().foregroundStyle(.secondary)
+            }
         }
     }
 }
@@ -85,6 +88,18 @@ struct ProtocolChoice:View {
         }
     }
 }
+struct LatencyPicker:View {
+    @Binding var p:Patch
+    var body:some View {
+        Picker("Latence",selection:$p.reserve) {
+            Text("Ultra Low Latency · 0 image").tag(0)
+            Text("Live · 1 image").tag(1)
+            Text("Synchronisé · 2 images").tag(2)
+            Text("Sécurisé · 4 images").tag(4)
+        }.frame(width:260)
+        .help("Réserve à la cadence de la source. Une image dure 33,3 ms à 30 i/s et 16,7 ms à 60 i/s.")
+    }
+}
 struct InputRow:View {
     @ObservedObject var s:Station
     @Binding var p:Patch
@@ -130,8 +145,14 @@ struct InputRow:View {
             }
             HStack(spacing:24) {
                 Toggle("Plein écran",isOn:$p.full).disabled(active)
-                Toggle("Horloge Arborescence · 4 images",isOn:$p.sync).disabled(active || p.proto=="NDI")
+                LatencyPicker(p:$p).disabled(active)
+                Toggle("Horloge OMT",isOn:$p.sync).disabled(active || p.proto=="NDI" || p.reserve==0)
+                    .help("Pour les sources Arborescence horodatées et les stations à l’heure.")
                 Spacer()
+                if let ms=lane.queueMs,active {
+                    Text("File "+number(ms)+" ms").monospacedDigit()
+                        .help("Attente médiane avant rendu sur les 180 dernières demandes. P95 "+number(lane.queueP95)+" ms.")
+                }
                 if let delay=s.snapshot.phase?[p.display],active {Text("Correction  +"+number(delay)+" ms").foregroundStyle(.secondary)}
             }.font(.callout)
         }.panel()

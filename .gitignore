@@ -4,3 +4,5 @@ __pycache__/
 *.log
 *.csv
 *.local.json
+
+!tests/latence-032.csv

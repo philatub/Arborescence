@@ -11,7 +11,7 @@ import sys
 import time
 import uuid
 
-VERSION='0.3.1' if sys.platform=='win32' else '0.3.0'
+VERSION='0.3.2'
 WINDOWS=sys.platform=='win32'
 if WINDOWS:
     import win_media
@@ -147,6 +147,7 @@ def run():
     import signal
     os.umask(0o077)
     app=W.QApplication([sys.argv[0]])
+    app.setApplicationVersion(VERSION)
     app.setQuitOnLastWindowClosed(False)
     lock=Q.QLockFile(str(FOLDER/'station.lock') if WINDOWS else str(SOCKET)+'.lock')
     if not lock.tryLock(0):
@@ -182,9 +183,9 @@ def run():
             self.tick.timeout.connect(self.maintain)
             self.tick.start(2000)
             self.maintain()
-            if WINDOWS:
-                self.setWindowTitle('Arborescence · Station Windows x64')
-            else:
+            platform='Windows x64' if WINDOWS else 'Raspberry Pi'
+            self.setWindowTitle(f'Arborescence {VERSION} · Station {platform}')
+            if not WINDOWS:
                 self.summary.setToolTip('Fermer la fenêtre masque les commandes et laisse les flux actifs.')
             self.restore=W.QPushButton('Mémoriser les réceptions au démarrage')
             self.restore.clicked.connect(self.save_from_desktop)
@@ -277,12 +278,16 @@ def run():
                             height=int(lane.mode.currentText().split()[-1]),fps=int(lane.rate.currentText()))
             return dict(op='receive',lane=i,protocol=lane.protocol.currentText(),
                         address=lane.started_address,display=lane.started_display,
-                        full=bool(lane.mode.currentIndex()),sync=lane.clocked)
+                        full=bool(lane.mode.currentIndex()),sync=lane.clocked,latency=lane.delay_frames)
         def report(self,error=''):
             snap=self.status_data(error)
             for i,lane in enumerate(self.lanes,1):
                 snap['lanes'][i-1].update(route=self.route(i,lane),frames=lane.direct.presented if lane.direct else 0,
                     dropped=(lane.direct.discarded+lane.direct.dropped) if lane.direct else 0)
+                if lane.n and lane.job:
+                    queue=lane.direct.playout if lane.direct else lane.playout
+                    renderer=('D3D11' if WINDOWS else 'DMA-BUF') if lane.direct else 'Qt'
+                    snap['lanes'][i-1].update(renderer=renderer,**queue.stats())
             snap.update(version=VERSION,uid=self.identity,hostname=socket.gethostname(),
                         startup=self.config,network=self.network,modes=self.screen_modes,
                         confirming=bool(self.pending_mode),notice=self.message,

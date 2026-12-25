@@ -1,6 +1,8 @@
 """OMT 1.0, progressive VMX1 SDR only. PTS are expressed in 100 ns units."""
 import ctypes as C
 from pathlib import Path
+from collections import deque
+from statistics import median
 import sys
 import struct
 import time
@@ -97,3 +99,66 @@ def parse_header(buf):
     if kind == 2 and length - extra <= VIDEO.size:
         raise ValueError("Vidéo vide")
     return kind, pts, extra, length
+
+# Wire values are frame counts, independent of the order of the UI labels.
+LATENCIES = (0, 1, 2, 4)
+LATENCY_LABELS = ('Ultra Low Latency · 0 image', 'Live · 1 image',
+                  'Synchronisé · 2 images', 'Sécurisé · 4 images')
+
+def latency_frames(route):
+    # Prior to 0.3.2 the only buffered mode was the OMT clock checkbox.
+    frames = route.get('latency', 4 if route.get('sync') and route.get('protocol','OMT')=='OMT' else 0)
+    if type(frames) is not int or frames not in LATENCIES:
+        raise ValueError('Réserve attendue · 0, 1, 2 ou 4 images')
+    return frames
+
+class Playout:
+    """One producer per lane. Only an explicit OMT clock uses wall time."""
+    def __init__(self, frames, clocked=False):
+        self.frames = latency_frames({'latency':frames})
+        self.clocked = clocked and frames>0
+        self.rate = None
+        self.waits = deque(maxlen=180)
+
+    def submitted(self, ready):
+        self.waits.append(time.monotonic_ns()-ready)
+
+    def stats(self):
+        if not self.waits:
+            return {}
+        samples = sorted(self.waits)
+        return dict(queueSamples=len(samples),queueMs=round(median(samples)/1e6,2),
+                    queueP95=round(samples[(len(samples)*95-1)//100]/1e6,2))
+
+
+    def now(self):
+        return time.time_ns() if self.clocked else time.monotonic_ns()
+
+    def due(self, pts, num, den):
+        if not self.frames:
+            return 0
+        if den<=0 or num<den or num>60*den:
+            raise ValueError('Cadence incompatible avec la réserve')
+        now = self.now()
+        if self.clocked:
+            pos = index(pts,num)
+            if den!=1 or num not in RATES or stamp(pos,num)!=pts or abs(now-100*pts)>10**9:
+                raise ValueError('Horloge incompatible. Désactiver le suivi ou recaler la station.')
+            return deadline(pos+self.frames,num)
+        # Keep a rational timeline across small arrival jitter. Re-anchor after
+        # a gap, a burst or a format change instead of building up old frames.
+        period = den*10**9
+        if self.rate!=(num,den) or abs((now-self.origin)*num-self.seq*period)*2>period:
+            self.rate = (num,den)
+            self.origin = now
+            self.seq = 0
+            self.origins = deque(maxlen=31)
+        # Discard startup bias and track slow sender/receiver clock drift.
+        # Limit the slew to 0.25 ms per frame, even after a noisy arrival.
+        self.origins.append(now-self.seq*period//num)
+        if len(self.origins)==self.origins.maxlen:
+            delta = median(self.origins)-self.origin
+            self.origin += max(-250_000,min(250_000,delta))
+        target = self.origin + (self.seq+self.frames)*period//num
+        self.seq += 1
+        return target

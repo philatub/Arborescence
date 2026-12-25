@@ -129,8 +129,8 @@ struct SourceLine:View {
 struct SyncPage:View {
     @EnvironmentObject var f:Fleet
     var body:some View {
-        Header(title:"Synchronisation",subtitle:"Horloge OMT · quatre images de réserve, soit 133 ms à 30 i/s"){EmptyView()}
-        Text("Utiliser des sources Arborescence horodatées sur une horloge commune. La correction est locale aux deux HDMI du même Pi en 1080p30 sur écrans 60 Hz. Toute modification prend effet au prochain lancement de la voie.").foregroundStyle(.secondary)
+        Header(title:"Synchronisation",subtitle:"Réserve OMT et NDI · 0, 33, 67 ou 133 ms à 30 i/s"){EmptyView()}
+        Text("La réserve est locale. Pour caler les sorties sur une horloge commune, choisir la même réserve non nulle et activer Horloge OMT sur les sources Arborescence horodatées. Arrêter la voie avant de modifier son réglage.").foregroundStyle(.secondary)
         ForEach(f.stations){s in SyncStation(s:s)}
     }
 }
@@ -144,7 +144,8 @@ struct SyncStation:View {
                 HStack{
                     Text(p.display.isEmpty ? "Voie \(i+1)":p.display).frame(width:106,alignment:.leading)
                     Text(p.proto).foregroundStyle(.secondary)
-                    Toggle("Suivre l’horloge",isOn:$s.entry.patches[i].sync).disabled(p.proto != "OMT" || (l.active && s.connected))
+                    LatencyPicker(p:$s.entry.patches[i]).disabled(l.active && s.connected)
+                    Toggle("Horloge OMT",isOn:$s.entry.patches[i].sync).disabled(p.proto != "OMT" || p.reserve==0 || (l.active && s.connected))
                     Spacer()
                     if s.connected && l.active {
                         Text("\(l.frames ?? 0) présentées · \(l.dropped ?? 0) écartées").font(.callout)
@@ -288,7 +289,7 @@ struct Dashboard:View {
                 Divider()
                 HStack{
                     Label("Les flux actifs restent sur les stations quand la régie quitte.",systemImage:"link")
-                    Spacer(); Text("Arborescence   0.3.1")
+                    Spacer(); Text("Arborescence   "+(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "—"))
                 }.font(.caption).foregroundStyle(.secondary).padding(.horizontal,22).padding(.vertical,10)
             }
         }.frame(minWidth:1030,minHeight:620).tint(accent)

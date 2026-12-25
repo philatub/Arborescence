@@ -93,6 +93,10 @@ def capture_command(device,w,h,fps):
 def camera_frames(cam):
     """Borrow one camera buffer until the synchronous encoder returns."""
     size=cam.w*cam.h*3//2
+    if sys.platform=='win32':
+        from win_media import camera_frames_win
+        yield from camera_frames_win(cam,size)
+        return
     if (cam.device.startswith('csi:') and (cam.w,cam.h,cam.fps)==(1920,1080,30)
             and not os.getenv('ARBO_CAMERA_PIPE')):
         try:
@@ -254,7 +258,7 @@ class Camera(Publisher):
                         count += 1
                         delta = time.monotonic()-start
                         if delta>=2:
-                            self.notify(f'Envoi · {count/delta:.1f} i/s · {w} × {h}')
+                            self.notify(f'Envoi · {count/delta:.1f} i/s · {w} × {h}'+(' · '+self.engine if hasattr(self,'engine') else ''))
                             start,count = time.monotonic(),0
                 finally:
                     frames.close()
@@ -312,7 +316,7 @@ class Stream:
                         if self.direct is None:
                             pixels=C.create_string_buffer(w*h*4)
                         # DMA-BUF surfaces have a fixed mode; reject changes before decoding.
-                        elif (w,h)!=(1920,1080):
+                        elif (w,h)!=(1920,1080) or (getattr(self.direct,'bt709_only',False) and color!=709):
                             self.direct.fallback=True
                             raise ValueError('Mode direct réservé au 1080p')
                         shape=w,h,color

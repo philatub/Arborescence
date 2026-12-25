@@ -1,6 +1,23 @@
 import Foundation
 @main struct TestFleet {
     static func main() throws {
+        var old=Patch()
+        old.sync=true
+        let legacy=try JSONDecoder().decode(Patch.self,from:JSONEncoder().encode(old))
+        precondition(legacy.reserve==4)
+        for proto in ["OMT","NDI"] {
+            for n in [0,1,2,4] {
+                var route=legacy
+                route.proto=proto;route.reserve=n
+                let command=route.command(0)
+                precondition(command["latency"] as? Int == n)
+                precondition(command["sync"] as? Bool == (proto=="OMT" && n>0))
+                let wire=try JSONDecoder().decode(WireRoute.self,from:JSONSerialization.data(withJSONObject:command))
+                var restored=Patch()
+                restored.apply(wire)
+                precondition(restored.reserve==n)
+            }
+        }
         let dir=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let f=Fleet(folder:dir)
         defer {try? FileManager.default.removeItem(at:dir)}

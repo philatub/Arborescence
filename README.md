@@ -8,13 +8,28 @@ Prototype libre de vidéoprojection distribuée. Un Mac publie des images indép
 
 La régie SwiftUI découvre les Pi par Bonjour. Chaque station dispose de deux réceptions, d’une émission caméra et d’un service utilisateur indépendant. La matrice prépare les affectations, les configurations mémorisent les choix et la vue générale suit les stations en ligne. La passerelle Syphon et le superviseur OSC demeurent des outils séparés.
 
+## Réserve de réception en OMT et NDI
+
+Dans **Synchronisation** ou sur chaque voie **RECEIVE**, arrêter la voie, choisir la latence puis relancer la réception. Le réglage fait partie des configurations de la régie et des réceptions mémorisées pour le démarrage autonome. La version 0.3.2 est nécessaire sur chaque station.
+
+| Mode | Réserve | Source à 30 i/s | Source à 60 i/s |
+|---|---:|---:|---:|
+| Ultra Low Latency | 0 image | 0 ms | 0 ms |
+| Live | 1 image | 33,33 ms | 16,67 ms |
+| Synchronisé | 2 images | 66,67 ms | 33,33 ms |
+| Sécurisé | 4 images | 133,33 ms | 66,67 ms |
+
+Ces durées correspondent à la réserve visée à la cadence de la source. À zéro, la dernière image prête est proposée au prochain passage du moteur de rendu. La régie affiche sous **File** l’attente médiane mesurée entre la mise en file de l’image décodée et sa demande de rendu, avec le 95ᵉ centile en infobulle. Le calcul porte sur les 180 dernières demandes au maximum. Il exclut les images remplacées avant soumission et le temps de balayage de l’écran.
+
+En OMT comme en NDI, chaque récepteur utilise par défaut son horloge locale et régularise les petites fluctuations d’arrivée. Une interruption ou un changement de cadence recale la file. Le mode **Synchronisé** sélectionne deux images de réserve. Pour partager une échéance entre stations, activer en plus **Horloge OMT** sur des sources Arborescence et des machines à l’heure. Voir les [conditions de calage](PI.md). L’ancienne option de suivi de l’horloge est reprise en mode Sécurisé.
+
 ## Station RECEIVE et SEND
 
 [Installer et utiliser la station Raspberry Pi et la régie Mac](PI.md). Deux réceptions indépendantes en fenêtre ou en plein écran et une émission de caméra USB ou CSI. Chaque voie propose OMT ou NDI. La bibliothèque NDI est facultative et fournie séparément. La passerelle Syphon émet en OMT. Les sorties graphiques Qt et le banc de mesure KMS s’utilisent séparément.
 
 ## Station Windows x64
 
-[Guide du prototype Windows](windows/LISEZ-MOI.txt). Depuis le Mac, la commande `bash windows/build.sh` compile le lanceur et le codec Intel, puis assemble `build/Arborescence-Windows-x64.zip`. La régie 0.3.1 propose le choix du système dans la fiche de la station. Le lecteur Windows utilise Qt pour les deux sorties et DirectShow pour la caméra. Le calage DMA-BUF et les réglages système du Pi restent propres à Linux. Les [essais sur Celeron N5095](ESSAIS.md#station-windows-x64-et-webcam-usb) couvrent deux réceptions en fenêtre et un retour caméra simultané. Deux sorties physiques restent à tester sur ce PC.
+[Guide du prototype Windows](windows/LISEZ-MOI.txt). Depuis le Mac, la commande `bash windows/build.sh` compile le lanceur et le codec Intel, puis assemble `build/Arborescence-Windows-x64.zip`. La régie 0.3.2 propose le choix du système dans la fiche de la station. Le lecteur Windows utilise Direct3D 11 pour les flux 1080p compatibles, Qt en secours et DirectShow pour la caméra. Le calage DMA-BUF et les réglages système du Pi restent propres à Linux. Les [essais sur Celeron N5095](ESSAIS.md#station-windows-x64-et-webcam-usb) couvrent deux réceptions en fenêtre et un retour caméra simultané. Deux sorties physiques restent à tester sur ce PC.
 
 ## Essai sur Mac sans réseau externe
 

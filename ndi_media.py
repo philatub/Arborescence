@@ -200,7 +200,7 @@ class Camera:
                         count+=1
                         delta=time.monotonic()-start
                         if delta>=2:
-                            self.notify(f'NDI · {count/delta:.1f} i/s · {self.w} × {self.h}')
+                            self.notify(f'NDI · {count/delta:.1f} i/s · {self.w} × {self.h}'+(' · '+self.engine if hasattr(self,'engine') else ''))
                             start,count=time.monotonic(),0
                 finally:
                     frames.close()

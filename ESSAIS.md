@@ -260,3 +260,91 @@ mkdir -p build/SwiftCache
 swiftc -swift-version 5 -target arm64-apple-macos14.0 -module-cache-path "$PWD/build/SwiftCache" mac/Fleet.swift tests/TestFleet.swift -o build/fleet-test
 build/fleet-test
 ```
+
+## Windows x64 · 25 décembre 2026 · Arborescence 0.3.1
+
+Sur le PC Windows 10 équipé d’un Intel Celeron N5095 et d’un GPU Intel UHD, la compilation SSE4.2 cible la microarchitecture Tremont. La voie AVX2 reste conditionnée à la détection des instructions et de la prise en charge par le système. Le dernier groupe de tranches VMX est traité sur le fil appelant.
+
+### Codec et caméra
+
+Sur une même mire fixe 1080p, les deux compilations donnent des pixels identiques en BGRX et en UYVY. Sur 60 décodages, le temps moyen pour le BGRX avec copie passe de 7,91 à 7,71 ms et celui de l’UYVY de 4,54 à 4,40 ms. Sur 30 encodages, la moyenne passe de 6,77 à 6,65 ms, mais le 95e centile augmente de 6,99 à 7,26 ms. Cette série ne suffit donc pas à établir un gain régulier à l’encodage.
+
+Sur la caméra USB HD Camera en MJPEG 1080p30, FFmpeg a produit 120 images I420 dirigées vers NUL. Le décodage logiciel consomme 2,360 s de processeur en 3,971 s réelles. Quick Sync consomme 0,671 s en 4,094 s réelles. L’économie de 72 % porte sur le temps processeur de FFmpeg pendant cette étape. Un essai distinct de 50 images a validé une profondeur asynchrone de 1. Les indications de plage diffèrent entre décodeurs. Sur une même mire MJPEG pleine plage, le noir et le blanc décodés donnent 0 et 255 dans les deux cas. Un contrôle des couleurs reste nécessaire.
+
+Le test local d’encodage puis décodage Intel sur mire a restitué 8 images sur 8 en H.264 et 8 sur 8 en MJPEG. En exploitation, Quick Sync intervient ici en amont de l’émission, au décodage de la webcam. Le codage réseau reste celui de VMX1 ou du SDK NDI.
+
+La fonction de capture installée sur le PC a ensuite fourni 90 images complètes, soit 279 936 000 octets en 1080p I420. Elle a sélectionné MJPEG QSV automatiquement. La caméra a été libérée sans diffusion sur le réseau.
+
+### Réception de deux flux simultanés
+
+Deux mires animées 1080p30 depuis le Mac, deux fenêtres de 640 × 360 sur un seul bureau Windows de 1280 × 720, sans émission caméra. Chaque mesure dure 10 secondes après 3 secondes de mise en route. La DLL VMX est identique pour les deux rendus. La charge du processus correspond au temps processeur divisé par la durée réelle. La charge système comprend les autres applications, dont TeamViewer.
+
+| Protocole | Rendu | Charge du processus en équivalents cœur | Charge du PC | Images acceptées par DXGI, sorties 1 et 2 | Images écartées par le rendu, sorties 1 et 2 |
+|---|---|---:|---:|---|---|
+| OMT | Qt | 1,54 | 73,9 % | — | — |
+| OMT | Direct3D 11 | 0,76 | 48,6 % | 300 et 300 | 0 et 0 |
+| NDI | Qt | 1,72 | 80,6 % | — | — |
+| NDI | Direct3D 11 | 1,07 | 54,4 % | 297 et 298 | 1 et 1 |
+
+Sur cette série, le rendu Direct3D réduit la charge du processus d’environ 51 % en OMT et 38 % en NDI par rapport à Qt. Les compteurs de présentation ne mesurent ni les pertes en amont ni le balayage physique. Une série interrompue au redémarrage des mires a été exclue. Restent à vérifier sur la durée les deux sorties physiques en plein écran, la capture simultanée, le décalage entre écrans, les déchirures et la rémanence.
+
+Pour reproduire la mesure sur un réseau de test, lancer sur le Mac dans deux terminaux distincts, depuis le dépôt, en remplaçant les adresses entre chevrons.
+
+```sh
+python3 tests/lan.py <IP_MAC> <IP_PC> --seconds 160
+python3 tests/compare.py publish NDI --name ArboGPU031 --count 2 --seconds 160
+```
+
+Sous Windows, depuis le dossier de la station, remplacer également l’adresse du Mac. Le moteur utilisé doit déjà disposer des autorisations nécessaires sur le réseau privé.
+
+```powershell
+Start-Process runtime/pythonw.exe -ArgumentList '-u runtime/bench_x64.py --pair <IP_MAC> ArboGPU031 10' -RedirectStandardOutput pair.log -RedirectStandardError errors.log -Wait
+Get-Content pair.log
+Get-Content errors.log
+```
+
+## Réserves de réception OMT et NDI · 0.3.2 · 25 décembre 2026
+
+Deux séries de 16 mesures avec une mire animée 1080p30 par station, en plein écran. Le Mac alimente simultanément le Raspberry Pi 4 et le PC Intel N5095 en Ethernet. En OMT, chaque station reçoit une mire dédiée. En NDI, les deux stations s’abonnent à la même mire. Une seule sortie physique était détectée par station. Le Pi utilisait HDMI-A-2 à 1920 × 1080 et 60 Hz. Aucune émission caméra ni horloge commune OMT pendant cette comparaison.
+
+Les compteurs sont lus après trois secondes de mise en route et de nouveau dix secondes plus tard. Le Pi compte les présentations confirmées par le compositeur, Windows les soumissions acceptées par DXGI. Une différence d’une image peut venir des bornes du relevé. La colonne « Écartées » compte les rejets ou remplacements du rendu. Elle ne comptabilise pas les pertes éventuelles avant la file. Le temps en file part de l’image prête après décodage et se termine à la demande de rendu. La médiane et le 95ᵉ centile portent sur les 180 dernières demandes. Ces mesures excluent le temps de transport, le décodage et le délai optique.
+
+### Série finale
+
+| Station | Protocole | Mode | Médiane (ms) | P95 (ms) | Cadence (i/s) | Écartées |
+|---|---|---|---:|---:|---:|---:|
+| PC | NDI | Ultra Low Latency | 0,87 | 1,80 | 26,79 | 0 |
+| PC | NDI | Live | 34,56 | 38,28 | 29,97 | 0 |
+| PC | NDI | Synchronisé | 67,79 | 72,56 | 29,98 | 0 |
+| PC | NDI | Sécurisé | 134,00 | 138,92 | 29,77 | 2 |
+| PC | OMT | Ultra Low Latency | 1,02 | 1,90 | 29,97 | 0 |
+| PC | OMT | Live | 35,36 | 43,16 | 29,97 | 0 |
+| PC | OMT | Synchronisé | 67,44 | 71,98 | 30,07 | 0 |
+| PC | OMT | Sécurisé | 134,51 | 139,13 | 30,07 | 0 |
+| Pi | NDI | Ultra Low Latency | 0,88 | 1,95 | 29,98 | 0 |
+| Pi | NDI | Live | 34,34 | 38,03 | 29,97 | 0 |
+| Pi | NDI | Synchronisé | 68,13 | 73,73 | 30,08 | 0 |
+| Pi | NDI | Sécurisé | 133,76 | 137,30 | 29,97 | 0 |
+| Pi | OMT | Ultra Low Latency | 1,26 | 2,07 | 29,97 | 0 |
+| Pi | OMT | Live | 33,81 | 38,36 | 30,07 | 0 |
+| Pi | OMT | Synchronisé | 67,83 | 72,39 | 29,97 | 0 |
+| Pi | OMT | Sécurisé | 134,28 | 138,72 | 29,97 | 0 |
+
+[Les 36 relevés des trois séries](tests/latence-032.csv) incluent la première version de la file et le contrôle NDI. La première série calait les échéances sur la première image reçue. Le correctif estime la phase sur les 31 dernières arrivées et la corrige au maximum de 0,25 ms par image. Pour les douze cas avec réserve non nulle, la moyenne des écarts absolus entre la médiane mesurée et la réserve théorique passe de 4,83 à 1,04 ms. Les résultats restent sensibles à la charge et au démarrage des récepteurs.
+
+### Contrôle du démarrage NDI
+
+Les deux séries avec trois secondes de mise en route donnent respectivement 269 et 268 soumissions en dix secondes sur le PC en Ultra Low Latency. Pour le contrôle, le Mac a publié une nouvelle mire NDI. Live a précédé Ultra Low Latency. Après huit secondes de mise en route, le PC a soumis 301 images en Live puis 300 en Ultra Low Latency pendant les dix secondes suivantes. Le Pi en a présenté 300 dans chacun des deux cas.
+
+En Ultra Low Latency, le compteur du PC indique 0, 0, 30, 60, 91, 121, 151 et 182 images aux huit premiers relevés espacés d’environ une seconde. Cette observation confirme un délai au démarrage de cette réception. Elle ne permet pas de localiser la cause ni d’attribuer chaque baisse de cadence au démarrage. En exploitation, ouvrir les réceptions en avance et vérifier la cadence avant le passage à l’image.
+
+La dernière série complète en NDI Sécurisé sur le PC a compté deux images écartées au rendu en dix secondes. Les huit mesures du Pi n’ont compté aucun rejet au rendu. Le contrôle final du Pi indique toujours un écran 1080p60 et aucune alerte d’alimentation ni de limitation de fréquence. La durée des essais ne permet pas de conclure à une stabilité sur plusieurs heures ni à une synchronisation optique entre projecteurs.
+
+### Reproduire sur le réseau de test
+
+Utiliser des stations enregistrées au préalable dans la régie Mac, accessibles par SSH, sans flux ni rappel autonome actif. Fermer la régie pendant les essais pour préserver les affectations locales. Le script ouvre la première voie sur le premier écran détecté de chaque station. Il annonce une mire NDI sur le réseau de test et limite chaque émetteur OMT à sa station. Remplacer les adresses de documentation par les adresses Ethernet correspondantes du Mac, du Pi et du PC.
+
+```sh
+python3 tests/latency_lan.py 192.0.2.10 192.0.2.11 192.0.2.12
+python3 tests/latency_lan.py 192.0.2.10 192.0.2.11 192.0.2.12 --protocol NDI --depth 1 0 --warmup 8 --trace
+```

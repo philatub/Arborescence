@@ -1,4 +1,4 @@
-Arborescence 0.3.1 · Station Windows x64 · Prototype de test privé
+Arborescence 0.3.2 · Station Windows x64 · Prototype de test privé
 
 Windows 10 ou 11 x64, processeur SSE4.2. L’archive contient le lanceur,
 le moteur OMT/VMX1, Python, Qt et FFmpeg. Aucune installation de Python
@@ -16,10 +16,35 @@ Pour deux écrans indépendants, choisir Étendre dans Windows avec Windows + P.
 Régler les fréquences dans les paramètres d’affichage de Windows.
 Dans RECEIVE, choisir le protocole, une source, un écran et le mode de sortie.
 Une adresse OMT peut être saisie manuellement, par exemple 192.0.2.10:6501.
+Le menu de latence est disponible sur chaque réception OMT et NDI.
+Arrêter la voie avant de choisir Ultra Low Latency (0), Live (1),
+Synchronisé (2) ou Sécurisé (4 images), puis relancer la réception.
+À 30 i/s, ces choix visent 0, 33, 67 ou 133 ms de réserve locale.
+Le calage commun nécessite en plus une réserve non nulle, la même
+sur les voies concernées, et la case Horloge Arborescence en OMT.
 F bascule en plein écran et Échap ferme la sortie sélectionnée.
 Le suivi de l’horloge nécessite des sources Arborescence horodatées et
-des horloges synchronisées. Le rendu Qt ne garantit pas le verrouillage
+des horloges synchronisées. Le rendu ne garantit pas le verrouillage
 des balayages des écrans entre eux.
+
+Accélération sous Windows x64
+
+En réception 1080p, Direct3D 11 convertit et affiche les images UYVY
+sur le GPU (OMT BT.709 ou NDI progressif UYVY). En cas de format
+incompatible ou de défaillance du rendu, la station réessaie avec Qt.
+Pour imposer Qt, définir ARBO_QT_ONLY=1 avant de lancer Arborescence.
+
+En émission OMT et NDI, le profil HD Camera n° 0 en 1080p30 essaie
+Intel Quick Sync pour décoder le MJPEG de la webcam. Le statut indique
+le décodeur actif. À défaut de première image complète sous cinq secondes
+ou si le décodeur s'arrête, la station réessaie sur le processeur.
+ARBO_MJPEG_QSV=0 désactive cet essai. ARBO_MJPEG_QSV=1 l'étend aux
+autres profils, à réserver aux caméras MJPEG. Le format réseau est conservé.
+
+Depuis le dossier Arborescence, la commande suivante teste localement
+le codec VMX, l'affichage et les codecs Intel H.264 et MJPEG sur mire.
+runtime\python.exe runtime\bench_x64.py
+Ajouter --usb pour ouvrir brièvement HD Camera sans diffuser ses images.
 
 Dans SEND, choisir la caméra DirectShow et un profil pris en charge.
 Commencer à 1920 × 1080, 30 i/s. La caméra s’active à la première connexion.
@@ -29,7 +54,7 @@ NDI x64. La variable ARBO_NDI_LIBRARY accepte le chemin complet de sa DLL.
 
 La commande à distance est facultative. Activer le serveur OpenSSH Windows
 pour le compte qui utilise le bureau. La station ouverte annonce sa présence
-par Bonjour si sshd fonctionne. Dans la régie Mac 0.3.1, choisir Windows x64
+par Bonjour si sshd fonctionne. Dans la régie Mac 0.3.2, choisir Windows x64
 et le compte Windows. Le même utilisateur doit avoir ouvert la station
 sur le bureau avant la connexion SSH. La régie ne lance pas de bureau.
 Pour continuer sans le Mac, laisser la station ouverte. Fermer sa fenêtre

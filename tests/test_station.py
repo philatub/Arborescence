@@ -1,10 +1,16 @@
 import json
+import plistlib
 import tempfile
 import unittest
 from pathlib import Path
-from pi_station import ipv4_args, rates, load, save
+from pi_station import VERSION, ipv4_args, rates, load, save
 
 class Station(unittest.TestCase):
+    def test_bundled_station_version(self):
+        info=Path(__file__).resolve().parents[1]/'mac'/'Info.plist'
+        with info.open('rb') as f:
+            self.assertEqual(VERSION,plistlib.load(f)['CFBundleShortVersionString'])
+
     def test_profile(self):
         with tempfile.TemporaryDirectory() as td:
             path=Path(td)/'settings'/'startup.json'

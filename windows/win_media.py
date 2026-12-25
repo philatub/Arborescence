@@ -37,6 +37,48 @@ def capture_command(device,w,h,fps):
             '-video_size',f'{w}x{h}','-framerate',str(fps),'-i','video='+match[2],
             '-an','-pix_fmt','yuv420p','-fps_mode','passthrough','-f','rawvideo','pipe:1']
 
+def camera_commands(cam):
+    """Only try the proven DirectShow profile by default. Never open a camera here."""
+    setting=os.getenv('ARBO_MJPEG_QSV','auto')
+    tested=(cam.device=='dshow:0:HD Camera' and (cam.w,cam.h,cam.fps)==(1920,1080,30))
+    if setting=='1' or (setting=='auto' and tested):
+        pos=cam.command.index('-i')
+        yield 'MJPEG QSV',cam.command[:pos]+['-c:v','mjpeg_qsv','-async_depth','1']+cam.command[pos:]
+    yield 'CPU',cam.command
+
+def camera_frames_win(cam,size):
+    import ctypes as C
+    import threading
+    raw=C.create_string_buffer(size)
+    view=memoryview(raw).cast('B')
+    for engine,cmd in camera_commands(cam):
+        if cam.stopped.is_set():
+            return
+        proc=subprocess.Popen(cmd,stdout=subprocess.PIPE,creationflags=subprocess.CREATE_NO_WINDOW)
+        cam.process=proc
+        # A driver can block inside the decoder before its first complete frame.
+        watchdog=threading.Timer(5,proc.kill)
+        watchdog.start()
+        try:
+            while not cam.stopped.is_set():
+                if proc.stdout.readinto(view)!=size:
+                    break
+                watchdog.cancel()
+                cam.engine=engine
+                yield raw
+        finally:
+            watchdog.cancel()
+            if proc.poll() is None:
+                proc.kill()
+            proc.stdout.close()
+            proc.wait()
+            cam.process=None
+        if cam.stopped.is_set():
+            return
+        if engine!='CPU':
+            cam.notify('Quick Sync indisponible · reprise CPU')
+    raise RuntimeError('Capture interrompue · vérifier le format')
+
 def interfaces():
     import psutil
     stats=psutil.net_if_stats()

@@ -7,7 +7,7 @@ import CryptoKit
 struct WireRoute: Decodable {
     var address, display, camera, ip: String?
     var full, sync: Bool?
-    var height, fps: Int?
+    var height, fps, latency: Int?
     var `protocol`: String?
 }
 struct LaneState: Decodable {
@@ -15,6 +15,7 @@ struct LaneState: Decodable {
     var state="Arrêté"
     var route: WireRoute?
     var frames, dropped: Int?
+    var queueMs,queueP95:Double?
 }
 struct Snapshot: Decodable {
     var health="", error=""
@@ -33,12 +34,24 @@ struct Snapshot: Decodable {
 struct Patch: Codable, Equatable {
     var proto="OMT", address="", display="", camera="", ip=""
     var full=true, sync=false
+    // Nil preserves the meaning of the old OMT clock toggle in saved scenes.
+    var latency:Int?
+    var reserve:Int {
+        get {
+            if let n=latency, [0,1,2,4].contains(n) { return n }
+            return sync && proto=="OMT" ? 4 : 0
+        }
+        set {
+            latency=newValue
+            if newValue==0 {sync=false}
+        }
+    }
     var height=1080, fps=30
     var title=""
     mutating func apply(_ r:WireRoute) {
         proto=r.protocol ?? "OMT"
         address=r.address ?? ""; display=r.display ?? ""
-        full=r.full ?? true; sync=r.sync ?? false
+        full=r.full ?? true; sync=r.sync ?? false; latency=r.latency
         camera=r.camera ?? ""; ip=r.ip ?? ""
         height=r.height ?? 1080; fps=r.fps ?? 30
     }
@@ -48,7 +61,7 @@ struct Patch: Codable, Equatable {
                     "fps":fps,"height":height]
         }
         return ["op":"receive","lane":i+1,"protocol":proto,"address":address,
-                "display":display,"full":full,"sync":proto=="OMT" && sync]
+                "display":display,"full":full,"latency":reserve,"sync":proto=="OMT" && sync && reserve>0]
     }
 }
 struct Entry: Codable, Identifiable {

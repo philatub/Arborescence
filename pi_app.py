@@ -14,7 +14,7 @@ import threading
 import time
 from collections import deque
 from PyQt5 import QtCore as Q, QtGui as G, QtWidgets as W
-from common import ROOT, index, stamp, profile
+from common import ROOT, profile, LATENCIES, LATENCY_LABELS, latency_frames, Playout
 from pi_media import Camera, Stream, cameras, interfaces, endpoint
 
 STYLE = """
@@ -59,8 +59,12 @@ def telemetry():
 
 class Output(W.QWidget):
     stopped = Q.pyqtSignal()
-    def __init__(self, number, screen, full):
+    def __init__(self, number, screen, full, gpu=False):
         super().__init__()
+        self.gpu=gpu
+        if gpu:
+            self.setAttribute(Q.Qt.WA_PaintOnScreen)
+            self.setAttribute(Q.Qt.WA_NoSystemBackground)
         self.setWindowTitle(f'Arborescence · Sortie {number}')
         self.setStyleSheet('background:black')
         self.image = G.QImage()
@@ -70,7 +74,12 @@ class Output(W.QWidget):
         self.move(screen.availableGeometry().center()-self.rect().center())
         self.showFullScreen() if full else self.show()
 
+    def paintEngine(self):
+        return None if self.gpu else super().paintEngine()
+
     def paintEvent(self, event):
+        if self.gpu:
+            return
         p = G.QPainter(self)
         p.fillRect(self.rect(), Q.Qt.black)
         if not self.image.isNull():
@@ -142,8 +151,15 @@ class Lane(W.QGroupBox):
             self.source.lineEdit().setPlaceholderText('Adresse:port')
             self.mode = combo(['Fenêtre','Plein écran'])
             grid.addWidget(self.mode,1,2)
-            self.sync = W.QCheckBox('Suivre l’horloge Arborescence · 4 images')
-            grid.addWidget(self.sync,2,0,1,2)
+            self.latency = combo(list(LATENCY_LABELS))
+            self.latency.setAccessibleName('Latence de réception')
+            self.latency.setToolTip('Réserve locale à la cadence de la source. Pour un calage commun, activer aussi l’horloge OMT.')
+            self.sync = W.QCheckBox('Horloge Arborescence')
+            self.sync.setToolTip('OMT horodaté uniquement · horloges synchronisées requises')
+            self.latency.currentIndexChanged.connect(self.latency_changed)
+            self.sync.toggled.connect(self.sync_changed)
+            grid.addWidget(self.latency,2,0)
+            grid.addWidget(self.sync,2,1,1,2)
         else:
             self.mode = combo(['1920 × 1080','1280 × 720','640 × 480','3840 × 2160'])
             self.rate = combo(['30','25','24','50','60'])
@@ -168,6 +184,14 @@ class Lane(W.QGroupBox):
         grid.addWidget(self.toggle,1,3)
         grid.addWidget(self.state,3,0,1,4)
         self.frames = self.dropped = 0
+
+    def latency_changed(self):
+        if self.latency.currentIndex()==0:
+            self.sync.setChecked(False)
+
+    def sync_changed(self,on):
+        if on and self.latency.currentIndex()==0:
+            self.latency.setCurrentIndex(LATENCIES.index(4))
 
     def protocol_changed(self):
         ndi=self.protocol.currentIndex()==1
@@ -209,17 +233,11 @@ class Lane(W.QGroupBox):
             self.rate.model().item(i).setEnabled(idx!=3)
 
     def receive(self,buf,w,h,pts,num,den):
-        if self.clocked:
-            pos = index(pts,num)
-            if den!=1 or num not in (24,25,30,50,60) or stamp(pos,num)!=pts or abs(time.time_ns()-100*pts)>1_000_000_000:
-                raise ValueError('Horloge incompatible. Désactiver le suivi ou recaler la station.')
-        else:
-            pos = 0
         # The decoder reuses its buffer immediately. One detached copy per frame.
         img = G.QImage(C.addressof(buf),w,h,4*w,G.QImage.Format_RGB32).copy()
         if len(self.pending)==self.pending.maxlen:
             self.dropped+=1
-        self.pending.append(((pos+4)*10**9//num if self.clocked else 0,img))
+        self.pending.append((self.playout.due(pts,num,den),img,time.monotonic_ns()))
 
     def present(self):
         if self.direct:
@@ -230,25 +248,29 @@ class Lane(W.QGroupBox):
                 status=-1
             if status:
                 self.restart_window=status==2
+                if self.output and d.fallback:
+                    self.retry_qt=True
                 self.stop()
                 return
             elapsed=time.monotonic()-self.since
             if elapsed>=2:
                 fps=(d.presented-self.frames)/elapsed
                 missed=d.discarded+d.dropped
-                self.state.setText(f'{fps:.1f} i/s présentées · DMA-BUF · {missed-self.dropped} écartées')
+                label='soumises · D3D11' if self.output else 'présentées · DMA-BUF'
+                self.state.setText(f'{fps:.1f} i/s {label} · {missed-self.dropped} écartées')
                 self.frames,self.dropped=d.presented,missed
                 self.since=time.monotonic()
             return
         if not self.output:
             return
-        target = time.time_ns()
+        target = self.playout.now()
         item = None
         while self.pending and self.pending[0][0]<=target:
             if item is not None:
                 self.dropped+=1
             item=self.pending.popleft()
         if item:
+            self.playout.submitted(item[2])
             self.output.image=item[1]
             self.output.update()
             self.frames+=1
@@ -274,17 +296,31 @@ class Lane(W.QGroupBox):
                 screens=displays()
                 if not 0<=sid<len(screens):
                     raise ValueError('Aucun écran actif')
-                self.clocked=self.sync.isChecked()
+                self.delay_frames=LATENCIES[self.latency.currentIndex()]
+                self.clocked=not self.protocol.currentIndex() and self.sync.isChecked() and self.delay_frames>0
+                self.playout=Playout(self.delay_frames,self.clocked)
                 screen=screens[sid]
                 self.started_address=value
                 self.started_display=screen.name()
                 full=self.mode.currentIndex()==1
+                self.retry_qt=False
+                if sys.platform=='win32' and allow_direct and not os.getenv('ARBO_QT_ONLY'):
+                    try:
+                        from win_display import Direct3D
+                        self.output=Output(self.n,screen,full,gpu=True)
+                        self.direct=Direct3D(int(self.output.winId()),self.clocked,frames=self.delay_frames)
+                        self.output.stopped.connect(self.stop)
+                    except (ImportError,RuntimeError,OSError,AttributeError,MemoryError):
+                        if self.output:
+                            self.output.close()
+                            self.output.deleteLater()
+                            self.output=None
                 if (allow_direct and full and os.environ.get('WAYLAND_DISPLAY') and
                         W.QApplication.platformName().startswith('wayland') and
                         screen.size()==Q.QSize(1920,1080) and screen.devicePixelRatio()==1 and
                         screen.name().startswith('HDMI-') and not os.getenv('ARBO_QT_ONLY')):
                     try:
-                        self.direct=Direct(screen.name(),self.clocked,yuv=True,planar=not self.protocol.currentIndex(),
+                        self.direct=Direct(screen.name(),self.clocked,frames=self.delay_frames,yuv=True,planar=not self.protocol.currentIndex(),
                                            hz=screen.refreshRate() if not os.getenv('ARBO_NO_PHASE') else 0)
                     except (RuntimeError,OSError,AttributeError):
                         self.direct=None
@@ -317,7 +353,7 @@ class Lane(W.QGroupBox):
             self.finish('Erreur · '+str(e))
 
     def controls(self,on):
-        for widget in [self.protocol,self.source,self.screen,self.mode]+([self.sync] if self.n else [self.name,self.rate]):
+        for widget in [self.protocol,self.source,self.screen,self.mode]+([self.latency,self.sync] if self.n else [self.name,self.rate]):
             widget.setEnabled(on)
         if on and self.protocol.currentIndex():
             (self.sync if self.n else self.screen).setEnabled(False)
@@ -330,7 +366,8 @@ class Lane(W.QGroupBox):
 
     def finish(self,msg):
         self.timer.stop()
-        retry=self.restart_window
+        retry=self.restart_window or getattr(self,'retry_qt',False)
+        self.retry_qt=False
         if self.restart_window:
             self.mode.setCurrentIndex(0)
             self.restart_window=False
@@ -374,6 +411,10 @@ class Console(W.QWidget):
         title=W.QLabel('Arborescence')
         title.setStyleSheet('font-size:25px; font-weight:bold')
         top.addWidget(title)
+        if Q.QCoreApplication.applicationVersion():
+            version=W.QLabel(Q.QCoreApplication.applicationVersion())
+            version.setStyleSheet('font-size:14px;color:#aab8c5')
+            top.addWidget(version)
         top.addStretch()
         self.health=W.QLabel()
         top.addWidget(self.health)
@@ -503,6 +544,7 @@ class Console(W.QWidget):
                         endpoint(d['address'])
                     elif not self.ndi_ready:
                         raise ValueError('NDI indisponible')
+                    frames=latency_frames(d)
                     lane.protocol.setCurrentIndex(proto)
                     screen=int(d['screen'])
                     if not 0<=screen<lane.screen.count():
@@ -510,7 +552,8 @@ class Console(W.QWidget):
                     lane.source.setEditText(d['address'])
                     lane.mode.setCurrentIndex(int(bool(d['full'])))
                     lane.screen.setCurrentIndex(screen)
-                    lane.sync.setChecked(not proto and bool(d.get('sync')))
+                    lane.latency.setCurrentIndex(LATENCIES.index(frames))
+                    lane.sync.setChecked(not proto and frames>0 and bool(d.get('sync')))
                     lane.action(True)
                 elif op=='send' and idx==2:
                     proto=['OMT','NDI'].index(d.get('protocol','OMT'))
