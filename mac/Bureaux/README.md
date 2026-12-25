@@ -1,5 +1,7 @@
 # Bureaux LAN
 
+[![Icône de Bureaux LAN](BureauxLAN.png)](BureauxLAN.icns)
+
 L’application Mac ouvre le bureau d’une station depuis **Voir l’écran**, sans démarrer le moteur vidéo. La même commande apparaît dans la fiche de la régie quand le profil de bureau est installé. La fermeture d’Arborescence sur le Mac laisse les bureaux accessibles. Quitter Bureaux LAN ferme ses tunnels. Sur Windows, fermer la fenêtre de la station vidéo arrête les flux.
 
 ## Utilisation
@@ -13,6 +15,8 @@ Si le poste est hors ligne, vérifier son nom local, l’ouverture du bureau, le
 ## Préparation
 
 Compiler depuis la racine du projet avec `bash mac/Bureaux/build.sh`. Le script crée `build/Bureaux LAN.app`. La variable `BUREAUX_SIGN_IDENTITY` sélectionne l’identité de signature. À défaut, la signature est ad hoc. Installer le paquet dans Applications. La configuration des clients est distincte de la compilation.
+
+L’application utilise l’[icône macOS](BureauxLAN.icns) fournie dans ce dossier. Après modification du [dessin Swift](Icon.swift), exécuter `bash mac/Bureaux/build.sh --regenerate-icon` pour recréer les dix formats, l’aperçu PNG et l’application.
 
 Le fichier local `~/Library/Application Support/Bureaux LAN/clients.json` contient une liste de profils. Exemple fictif pour un Pi et un PC dont les noms sont résolus sur le LAN.
 
