@@ -158,45 +158,157 @@ struct InputRow:View {
         }.panel()
     }
 }
+struct CaptureAdjustments:View {
+    @ObservedObject var s:Station
+    @Binding var p:Patch
+    let caps:CameraCaps
+    @State private var draft:[String:Double]?
+    private var live:Bool {s.connected && s.snapshot.lanes[2].active}
+    private var values:[String:Double] { (live ? draft : nil) ?? p.settings ?? [:] }
+    private func limit(_ c:CaptureControl) -> Double {
+        let maxValue=c.key=="ExposureTime" ? min(c.max,floor(1_000_000/p.fps)) : c.max
+        return c.min + max(1,floor((maxValue-c.min)/c.step+1e-7))*c.step
+    }
+    private func automatic(_ c:CaptureControl) -> Bool {
+        guard let mode=c.mode,let m=caps.controls.first(where:{$0.key==mode}) else{return false}
+        return (values[mode] ?? m.value) != c.manual
+    }
+    private func binding(_ c:CaptureControl) -> Binding<Double> {
+        let initial=c.key=="ColourTemperature" && c.value<=c.min ? 5600 : c.value
+        return Binding(get:{values[c.key] ?? min(limit(c),max(c.min,initial))},set:{ value in
+            guard value.isFinite else{return}
+            var next=values
+            let snapped=c.min+((value-c.min)/c.step).rounded()*c.step
+            next[c.key]=max(c.min,min(limit(c),snapped))
+            if let k=c.mode,let m=c.manual {next[k]=m}
+            for child in caps.controls where child.mode==c.key && child.manual != value {
+                next.removeValue(forKey:child.key)
+            }
+            if live {draft=next} else {p.settings=next}
+        })
+    }
+    var body:some View {
+        VStack(alignment:.leading,spacing:9) {
+            HStack {
+                Label("Réglages de capture",systemImage:"slider.horizontal.3").font(.headline)
+                Spacer()
+                if live {
+                    Text(s.snapshot.captureResult ?? "").font(.caption).foregroundStyle(.secondary)
+                    Button("Annuler"){draft=nil}.disabled(draft==nil)
+                    Button("Appliquer"){
+                        if let draft {
+                            s.alert=""
+                            s.send(["op":"adjust","camera":p.camera,"settings":draft])
+                            self.draft=nil
+                        }
+                    }.disabled(draft==nil || (values["ExposureTime"] ?? 0)>1_000_000/p.fps)
+                } else {
+                    Button("Effacer les modifications"){p.settings=nil}.disabled(values.isEmpty)
+                }
+            }
+            if (values["ExposureTime"] ?? 0)>1_000_000/p.fps {
+                Text("Temps de pose trop long à cette cadence. Maximum \(Int(1_000_000/p.fps)) µs.").foregroundStyle(.orange)
+            }
+            Grid(alignment:.leading,horizontalSpacing:12,verticalSpacing:6) {
+                ForEach(caps.controls) { c in
+                    let v=binding(c)
+                    GridRow {
+                        Text(c.label+(automatic(c) ? " · Auto":"")).lineLimit(2).frame(width:205,alignment:.leading)
+                        if let choices=c.choices {
+                            Picker(c.label,selection:v) {
+                                ForEach(choices.keys.compactMap{Int($0)}.sorted(),id:\.self) { i in
+                                    Text(choices[String(i)] ?? String(i)).tag(Double(i))
+                                }
+                            }.labelsHidden().frame(maxWidth:260).gridCellColumns(3)
+                        } else {
+                            Slider(value:v,in:c.min...limit(c)).accessibilityLabel(c.label)
+                                .opacity(automatic(c) ? 0.6 : 1)
+                            TextField(c.label,value:v,format:.number.precision(.fractionLength(0...3)))
+                                .frame(width:88).monospacedDigit()
+                            Stepper(c.label,value:v,in:c.min...limit(c),step:c.step).labelsHidden()
+                        }
+                    }
+                    .help(c.mode==nil ? "De \(c.min) à \(c.max)" : "Modifier ce réglage active le mode manuel.")
+                }
+            }
+            Text(live ? "Appliquer transmet les réglages à la prochaine image. Arrêter l’émission pour changer de profil." :
+                    "Les valeurs sont des consignes. Un réglage indiqué « Auto » passe en manuel dès sa modification.")
+                .font(.caption).foregroundStyle(.secondary)
+        }.onChange(of:live){_,_ in draft=nil}
+    }
+}
 struct CameraRow:View {
     @ObservedObject var s:Station
     @Binding var p:Patch
+    private var caps:CameraCaps? {s.snapshot.capture?[p.camera]}
+    private var profiles:[CaptureMode] {caps?.profiles ?? CaptureMode.legacy}
+    private var selected:CaptureMode? {
+        if let caps {return caps.match(p)}
+        return profiles.first(where:{$0.height==p.height && $0.width==p.captureWidth && p.format==nil})
+    }
+    private var device:Binding<String> {
+        Binding(get:{p.camera},set:{p.selectCamera($0,s.snapshot.capture?[$0])})
+    }
+    private var profile:Binding<String> {
+        Binding(get:{selected?.id ?? ""},set:{ id in
+            if let m=profiles.first(where:{$0.id==id}) {p.select(m)}
+        })
+    }
     var body:some View {
         let lane=s.snapshot.lanes[2]
+        let locked=s.connected && lane.active
         VStack(alignment:.leading,spacing:12){
             HStack {
                 Image(systemName:"video").foregroundStyle(accent).font(.title3)
-                Text("SEND  ·  Caméra").font(.headline)
+                Text("SEND  ·  Capture").font(.headline)
                 Spacer()
                 Text(s.connected ? lane.state:"Hors ligne").foregroundStyle(.secondary)
-            }
-            HStack(spacing:8) {
-                Group {
-                    ProtocolChoice(p:$p,ready:s.snapshot.ndiReady)
-                    Picker("Caméra",selection:$p.camera){
-                        Text("Choisir la caméra").tag("")
-                        if !p.camera.isEmpty && s.snapshot.cameras[p.camera]==nil {Text("Absente").tag(p.camera)}
-                        ForEach(s.snapshot.cameras.keys.sorted(),id:\.self) { k in Text(s.snapshot.cameras[k] ?? k).tag(k) }
-                    }.labelsHidden().frame(minWidth:140)
-                    Picker("Définition",selection:$p.height) {
-                        ForEach([480,720,1080,2160],id:\.self){Text(String($0)+"p").tag($0)}
-                    }.labelsHidden().frame(width:88).onChange(of:p.height){_,h in if h==2160 && p.fps>30 {p.fps=30}}
-                    Picker("Cadence",selection:$p.fps) {
-                        ForEach(p.height==2160 ? [24,25,30] : [24,25,30,50,60],id:\.self){Text("\($0) i/s").tag($0)}
-                    }.labelsHidden().frame(width:85)
-                }.disabled(s.connected && lane.active)
                 ActionButton(s:s,i:2)
             }
-            HStack{
+            HStack {
+                ProtocolChoice(p:$p,ready:s.snapshot.ndiReady)
+                Picker("Source",selection:device){
+                    Text("Choisir une caméra ou une carte").tag("")
+                    if !p.camera.isEmpty && s.snapshot.cameras[p.camera]==nil {Text("Absente").tag(p.camera)}
+                    ForEach(s.snapshot.cameras.keys.sorted(),id:\.self) { k in Text(s.snapshot.cameras[k] ?? k).tag(k) }
+                }
                 if p.proto=="OMT" {
                     Picker("Interface",selection:$p.ip){
                         if !s.snapshot.interfaces.contains(p.ip){Text("Choisir…").tag(p.ip)}
                         ForEach(s.snapshot.interfaces,id:\.self){Text($0).tag($0)}
-                    }.frame(width:215).disabled(s.connected && lane.active)
+                    }.frame(width:210)
                 }
-                Text("La caméra reste publiée après fermeture du Mac. Tout abonné autorisé par le réseau peut la voir.")
-                    .foregroundStyle(.secondary).font(.caption).fixedSize(horizontal:false,vertical:true)
+            }.disabled(locked)
+            if s.snapshot.cameras[p.camera] != nil {
+                HStack {
+                    Picker("Définition et format",selection:profile) {
+                        if selected==nil { Text("Profil absent").tag("") }
+                        ForEach(profiles){m in Text(m.id).tag(m.id)}
+                    }
+                    let rates=selected?.rates ?? []
+                    Picker("Cadence",selection:$p.fps) {
+                        if !rates.contains(p.fps) {Text("Choisir…").tag(p.fps)}
+                        ForEach(rates,id:\.self){r in
+                            Text(r.formatted(.number.precision(.fractionLength(0...3)))+" i/s").tag(r)
+                        }
+                    }.frame(width:190)
+                }.disabled(locked)
+                if let caps {
+                    Text(caps.note).font(.caption).foregroundStyle(.secondary)
+                    if caps.modes.isEmpty { Text("Profils de secours non vérifiés sur ce périphérique.").foregroundStyle(.orange) }
+                    if !caps.validate(p) && selected != nil && !locked && !(p.settings ?? [:]).isEmpty {
+                        Button("Réglages incompatibles · réinitialiser"){p.settings=nil}
+                    }
+                    if !caps.controls.isEmpty {
+                        Divider()
+                        CaptureAdjustments(s:s,p:$p,caps:caps).id(p.camera)
+                    } else {Text("Aucun réglage d’image signalé par le pilote.").font(.caption)}
+                } else if s.connected {
+                    Text("Mettre à jour la station pour interroger le pilote de capture.").foregroundStyle(.orange)
+                }
             }
+            Text("La caméra reste publiée après fermeture du Mac. Tout abonné autorisé par le réseau peut la voir.")
+                .foregroundStyle(.secondary).font(.caption).fixedSize(horizontal:false,vertical:true)
         }.panel()
     }
 }

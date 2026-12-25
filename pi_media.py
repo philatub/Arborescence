@@ -12,7 +12,7 @@ import threading
 import time
 
 from bridge import Publisher
-from common import CODEC_PATH, HEADER, VIDEO, SUB, MAX_PACKET, ROOT, profile, Codec, native, P, I, exact, parse_header
+from common import CODEC_PATH, HEADER, VIDEO, SUB, MAX_PACKET, ROOT, camera_rate, camera_size, Codec, native, P, I, exact, parse_header
 
 
 def endpoint(value):
@@ -68,16 +68,186 @@ def cameras():
     return devices
 
 
-def capture_command(device,w,h,fps):
+USB_FORMATS={'MJPG':'mjpeg','YUYV':'yuyv422','NV12':'nv12','H264':'h264','UYVY':'uyvy422',
+             'YV12':'yvu420p','YU12':'yuv420p','RGB3':'rgb24','BGR3':'bgr24','GREY':'gray'}
+
+def usb_controls(text):
+    labels={'brightness':'Luminosité','contrast':'Contraste','hue':'Teinte','saturation':'Saturation',
+            'gamma':'Gamma','sharpness':'Netteté','gain':'Gain','auto_exposure':'Exposition',
+            'exposure_auto':'Exposition','exposure_time_absolute':'Temps de pose (× 100 µs)',
+            'exposure_absolute':'Temps de pose (× 100 µs)','white_balance_temperature':'Balance des blancs (K)',
+            'white_balance_automatic':'Balance des blancs automatique','white_balance_temperature_auto':'Balance des blancs automatique',
+            'focus_automatic_continuous':'Autofocus','focus_auto':'Autofocus','focus_absolute':'Mise au point',
+            'zoom_absolute':'Zoom','backlight_compensation':'Contre-jour','power_line_frequency':'Antiscintillement'}
+    items={}
+    menu=None
+    for line in text.splitlines():
+        match=re.match(r'\s*(\w+)\s+0x[0-9a-fA-F]+\s+\((\w+)\)\s*:\s*(.*)',line)
+        if match:
+            name,kind,details=match.groups()
+            menu=None
+            if (kind not in ('int','bool','menu','intmenu') or 'read-only' in details or
+                    'disabled' in details or 'write-only' in details):
+                continue
+            fields={k:int(v) for k,v in re.findall(r'(\w+)=(-?\d+)',details)}
+            lo,hi=(0,1) if kind=='bool' else (fields.get('min'),fields.get('max'))
+            if lo is None or hi is None or lo>=hi or 'value' not in fields:
+                continue
+            row=dict(key=name,label=labels.get(name,name.replace('_',' ').capitalize()),min=lo,max=hi,
+                     step=max(1,fields.get('step',1)),value=fields['value'])
+            if kind=='bool':
+                row['choices']={'0':'Non','1':'Oui'}
+            elif kind in ('menu','intmenu'):
+                menu=row['choices']={}
+            if 'inactive' in details:
+                row['inactive']=True
+            items[name]=row
+        elif menu is not None:
+            opt=re.match(r'\s*(-?\d+):\s+(.+)',line)
+            if opt:
+                menu[opt[1]]=opt[2].strip()
+    for name,options,manual in [
+            ('exposure_time_absolute',['auto_exposure','exposure_auto'],1),
+            ('exposure_absolute',['auto_exposure','exposure_auto'],1),
+            ('focus_absolute',['focus_automatic_continuous','focus_auto'],0),
+            ('white_balance_temperature',['white_balance_automatic','white_balance_temperature_auto'],0)]:
+        if name in items:
+            for k in options:
+                if k in items and str(manual) in items[k].get('choices',{}):
+                    items[name].update(mode=k,manual=manual)
+                    break
+    return [c for c in items.values() if (not c.get('inactive') or 'mode' in c) and c.get('choices')!={}]
+
+def csi_capabilities(index):
+    from picamera2 import Picamera2
+    from common import FORMATS, camera_modes
+    camera=Picamera2(index)
+    try:
+        sensors=camera.sensor_modes
+        cfg=camera.create_video_configuration(main=dict(size=(1920,1080),format='YUV420'))
+        camera.configure(cfg)
+        caps=camera.camera_controls
+        rows=[]
+        for h,w in FORMATS.items():
+            for rate in [15,23.976,24,25,29.97,30,50,59.94,60]:
+                if any(m['size'][0]>=w and m['size'][1]>=h and m['fps']+.01>=rate for m in sensors):
+                    rows.append(('YUV420',w,h,rate))
+        controls=[]
+        for key,label,step in [('AeEnable','Exposition automatique',1),('ExposureTime','Temps de pose (µs)',1),
+                ('AnalogueGain','Gain analogique',.01),('ExposureValue','Correction d’exposition (IL)',.1),
+                ('AwbEnable','Balance des blancs automatique',1),('ColourTemperature','Température (K)',1),
+                ('AfMode','Mise au point',1),('LensPosition','Position de l’objectif (δ)',.01),
+                ('Brightness','Luminosité',.01),('Contrast','Contraste',.01),('Saturation','Saturation',.01),
+                ('Sharpness','Netteté',.01)]:
+            if key not in caps:
+                continue
+            lo,hi,value=caps[key]
+            if key in ('AeEnable','AwbEnable'):
+                lo,hi,value=0,1,1
+            if lo is None or hi is None or hi<=lo:
+                continue
+            c=dict(key=key,label=label,min=float(lo),max=float(hi),step=step,
+                   value=float(value if value is not None and lo<=value<=hi else lo))
+            if key in ('AeEnable','AwbEnable'):
+                c['choices']={'0':'Non','1':'Oui'}
+            if key=='AfMode':
+                c['choices']={str(i):v for i,v in enumerate(['Manuelle','Auto','Continue']) if lo<=i<=hi}
+            controls.append(c)
+        keys={c['key'] for c in controls}
+        for c in controls:
+            mode={'ExposureTime':'AeEnable','AnalogueGain':'AeEnable','ColourTemperature':'AwbEnable',
+                  'LensPosition':'AfMode'}.get(c['key'])
+            if mode in keys:
+                c.update(mode=mode,manual=0)
+        return dict(modes=camera_modes(rows),controls=controls,
+                    note='CSI · Sorties calculées à partir des modes du capteur. Plages de référence en 1080p.')
+    finally:
+        camera.close()
+
+def inspect_camera(device):
+    from common import camera_modes
+    try:
+        if sys.platform=='win32':
+            from win_media import capabilities
+            return capabilities(device)
+        if re.fullmatch(r'csi:\d+',device):
+            return csi_capabilities(int(device[4:]))
+        if re.fullmatch(r'/dev/video\d+',device):
+            rows=[row for row in usb_modes(device) if row[0] in USB_FORMATS]
+            result=subprocess.run(['v4l2-ctl','-d',device,'--list-ctrls-menus'],capture_output=True,
+                                  timeout=4,text=True,env={**os.environ,'LC_ALL':'C'})
+            return dict(modes=camera_modes(rows),controls=usb_controls(result.stdout),note='USB · Modes V4L2 discrets.')
+    except Exception as exc:
+        print('Détection caméra',device,str(exc)[:180],file=sys.stderr)
+    return dict(modes=[],controls=[],note='Interrogation du pilote impossible. Vérifier la connexion ou l’utilisation de la source.')
+
+def configure_camera(cam,values):
+    if not values:
+        return
+    if sys.platform=='win32':
+        from win_media import apply_controls
+        apply_controls(cam.device,values,cam.cap)
+    elif cam.device.startswith('csi:'):
+        if not cam.sensor:
+            raise ValueError('Réglages CSI indisponibles avec ce mode')
+        cam.sensor.set_controls({k:bool(v) if k.endswith('Enable') else v for k,v in values.items()})
+    else:
+        switches={c['mode'] for c in cam.cap['controls'] if 'mode' in c}
+        for mode in [True,False]:
+            args=[k+'='+str(v) for k,v in values.items() if (k in switches)==mode]
+            if args:
+                r=subprocess.run(['v4l2-ctl','-d',cam.device,'--set-ctrl='+','.join(args)],
+                                 capture_output=True,timeout=3,text=True)
+                if r.returncode:
+                    raise ValueError('Réglage refusé par le pilote V4L2 · '+r.stderr[:100])
+
+def apply_pending(cam):
+    values=cam.pending_settings
+    try:
+        configure_camera(cam,values)
+        cam.settings=values
+        cam.result='Réglages transmis au pilote'
+    except Exception as exc:
+        cam.result='Réglage refusé · '+str(exc)[:140]
+    finally:
+        cam.pending_settings=None
+
+def camera_frames(cam):
+    cam.sensor=None
+    csi=cam.device.startswith('csi:')
+    if not csi:
+        configure_camera(cam,cam.settings)
+    frames=raw_frames(cam)
+    adjustment=None
+    try:
+        for raw in frames:
+            if cam.pending_settings is not None:
+                if csi:
+                    apply_pending(cam)
+                elif adjustment is None or not adjustment.is_alive():
+                    # USB driver subprocesses must not stall the encoder.
+                    adjustment=threading.Thread(target=apply_pending,args=(cam,),daemon=True)
+                    adjustment.start()
+            yield raw
+    finally:
+        frames.close()
+        if adjustment is not None:
+            adjustment.join()
+        cam.sensor=None
+
+def capture_command(device,w,h,fps,fmt=''):
+    num,den=camera_rate(fps)
     if re.fullmatch(r'csi:\d+',device):
         return [shutil.which('rpicam-vid') or 'libcamera-vid','-n','-t','0','--camera',
                 device[4:],'--width',str(w),'--height',str(h),'--framerate',str(fps),
                 '--codec','yuv420','-o','-']
     if not re.fullmatch(r'/dev/video\d+',device):
         raise ValueError('Caméra inconnue')
-    formats=usb_modes(device)
+    formats=[] if fmt else usb_modes(device)
     input_opts=[]
-    if formats:
+    if fmt:
+        input_opts=['-input_format',USB_FORMATS[fmt]]
+    elif formats:
         matches={k for k,x,y,rate in formats if (x,y)==(w,h) and abs(rate-fps)<.1}
         if not matches:
             raise ValueError(f'La caméra ne propose pas {w} × {h} à {fps} i/s')
@@ -85,20 +255,19 @@ def capture_command(device,w,h,fps):
             if tag in matches:
                 input_opts=['-input_format',fmt]
                 break
-    return ['ffmpeg','-nostdin','-v','error','-f','v4l2',*input_opts,'-framerate',str(fps),
+    return ['ffmpeg','-nostdin','-v','error','-f','v4l2',*input_opts,'-framerate',str(num) if den==1 else f'{num}/{den}',
             '-video_size',f'{w}x{h}','-i',device,'-an','-vf',f'scale={w}:{h}',
             '-fps_mode','passthrough','-pix_fmt','yuv420p','-f','rawvideo','pipe:1']
 
 
-def camera_frames(cam):
+def raw_frames(cam):
     """Borrow one camera buffer until the synchronous encoder returns."""
     size=cam.w*cam.h*3//2
     if sys.platform=='win32':
         from win_media import camera_frames_win
         yield from camera_frames_win(cam,size)
         return
-    if (cam.device.startswith('csi:') and (cam.w,cam.h,cam.fps)==(1920,1080,30)
-            and not os.getenv('ARBO_CAMERA_PIPE')):
+    if (cam.device.startswith('csi:') and (cam.settings or cam.fmt or not os.getenv('ARBO_CAMERA_PIPE'))):
         try:
             from picamera2 import Picamera2, MappedArray
         except ImportError:
@@ -113,6 +282,8 @@ def camera_frames(cam):
                 info=camera.camera_configuration()['main']
                 if (info['stride']==cam.w and info['format']=='YUV420'
                         and tuple(info['size'])==(cam.w,cam.h) and info['framesize']==size):
+                    cam.sensor=camera
+                    configure_camera(cam,cam.settings)
                     camera.start(show_preview=False)
                     while not cam.stopped.is_set():
                         request=camera.capture_request()
@@ -126,6 +297,8 @@ def camera_frames(cam):
                     return
             finally:
                 camera.close()
+    if cam.settings and cam.device.startswith("csi:"):
+        raise ValueError("Format CSI incompatible avec les réglages demandés")
     raw=C.create_string_buffer(size)
     cam.process=subprocess.Popen(cam.command,stdout=subprocess.PIPE,
                                  creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
@@ -196,12 +369,14 @@ def discover():
 
 
 class Camera(Publisher):
-    def __init__(self,address,port,device,w,h,fps,name,notify):
-        if profile(h,fps)[0]!=w:
+    def __init__(self,address,port,device,w,h,fps,name,notify,fmt="",settings=None,cap=None):
+        if not camera_size(w,h,fps):
             raise ValueError('Profil caméra invalide')
         if not re.fullmatch(r'[\w .-]{1,26}',name):
             raise ValueError('Nom de 1 à 26 caractères')
-        self.command = capture_command(device,w,h,fps)
+        self.fmt,self.settings,self.cap=fmt,settings or {},cap or {}
+        self.pending_settings,self.result=None,''
+        self.command=capture_command(device,w,h,fps,fmt)
         super().__init__(address,port)
         self.address, self.port, self.name = address, self.server.getsockname()[1], name
         self.device = device
@@ -223,7 +398,7 @@ class Camera(Publisher):
         codec = Codec(2,w,h,color)
         enc = native(C.CDLL(str(CODEC_PATH)),'ar_encode420',I,P,P,I,I,P,I)
         buf = C.create_string_buffer(MAX_PACKET)
-        info = VIDEO.pack(b'VMX1',w,h,self.fps,1,w/h,0,color)
+        info = VIDEO.pack(b'VMX1',w,h,*camera_rate(self.fps),w/h,0,color)
         service = None
         try:
             label = f'{socket.gethostname().split(".")[0][:22].upper()} ({self.name})'

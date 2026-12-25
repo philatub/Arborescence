@@ -12,9 +12,23 @@ La régie se reconnecte en SSH aux stations dont la connexion automatique est ac
 
 Pour afficher le bureau sans lancer la régie, utiliser [Bureaux LAN](mac/Bureaux/README.md). Le bouton **Voir l’écran** ouvre le même profil depuis la fiche station.
 
+## Piloter une capture depuis la régie Mac
+
+Avec la version 0.4.0 sur le Mac et la station, ouvrir **Stations → Flux vidéo → SEND · Capture**. Après branchement, cliquer sur **Actualiser**. Choisir la source, puis **Définition et format** et **Cadence**. Le format décrit la liaison entre le périphérique et la station. Le choix OMT ou NDI concerne l’envoi sur le réseau. À définition identique, la cadence disponible peut changer entre MJPEG et YUYV422.
+
+- Sur le Pi, les caméras CSI utilisent les capacités de Picamera2. Les modes de sortie sont calculés à partir des modes du capteur. Pour les périphériques USB, la station lit les modes discrets et les réglages V4L2.
+- Sur Windows, les cadences proposées sont des valeurs usuelles dans les plages DirectShow et leurs bornes. Une plage annoncée ne garantit pas la cadence réelle. Vérifier le compteur pendant l’émission avec un récepteur connecté.
+- Les limites de la station sont de 60 i/s jusqu’à 1920 × 1080 et de 30 i/s au-delà, jusqu’à 3840 × 2160. En cas d’échec de la détection, les profils de secours sont signalés dans la fiche.
+
+Les réglages d’image dépendent du pilote. Un changement de source efface les corrections de la source précédente. Avant émission, préparer les valeurs puis cliquer sur **Émettre**. Pendant une émission, cliquer sur **Appliquer** pour transmettre les corrections à la prochaine image. En l’absence d’abonné, les corrections restent en attente. Un pilote peut refuser un réglage lorsque l’entrée est occupée. Pour changer le profil de capture, arrêter l’émission. Les corrections envoyées à un périphérique USB peuvent y rester après l’arrêt.
+
+Le réglage manuel de la pose ou du gain CSI coupe l’exposition automatique. La durée d’une image borne le temps de pose. À 30 i/s, le maximum théorique est de 33 333 µs. La valeur réellement possible dépend du capteur. Les configurations du Mac mémorisent la source, le profil et les corrections. Le rappel autonome des stations reste réservé aux réceptions.
+
+La régie demande les capacités et envoie les réglages par la session SSH de la station. La vidéo circule directement entre émetteur et récepteur. Les commandes OSC du superviseur Mac décrites plus bas restent limitées au choix noir, source et mire.
+
 ## Réserve de réception en OMT et NDI
 
-Dans **Synchronisation** ou sur chaque voie **RECEIVE**, arrêter la voie, choisir la latence puis relancer la réception. Le réglage fait partie des configurations de la régie et des réceptions mémorisées pour le démarrage autonome. La version 0.3.2 est nécessaire sur chaque station.
+Dans **Synchronisation** ou sur chaque voie **RECEIVE**, arrêter la voie, choisir la latence puis relancer la réception. Le réglage fait partie des configurations de la régie et des réceptions mémorisées pour le démarrage autonome. La version 0.3.2 ou ultérieure est nécessaire sur chaque station.
 
 | Mode | Réserve | Source à 30 i/s | Source à 60 i/s |
 |---|---:|---:|---:|
@@ -33,7 +47,7 @@ En OMT comme en NDI, chaque récepteur utilise par défaut son horloge locale et
 
 ## Station Windows x64
 
-[Guide du prototype Windows](windows/LISEZ-MOI.txt). Depuis le Mac, la commande `bash windows/build.sh` compile le lanceur et le codec Intel, puis assemble `build/Arborescence-Windows-x64.zip`. La régie 0.3.2 propose le choix du système dans la fiche de la station. Le lecteur Windows utilise Direct3D 11 pour les flux 1080p compatibles, Qt en secours et DirectShow pour la caméra. Le calage DMA-BUF et les réglages système du Pi restent propres à Linux. Les [essais sur Celeron N5095](ESSAIS.md#station-windows-x64-et-webcam-usb) couvrent deux réceptions en fenêtre et un retour caméra simultané. Deux sorties physiques restent à tester sur ce PC.
+[Guide du prototype Windows](windows/LISEZ-MOI.txt). Depuis le Mac, la commande `bash windows/build.sh` compile le lanceur et le codec Intel, puis assemble `build/Arborescence-Windows-x64.zip`. Depuis la version 0.3.2, la régie propose le choix du système dans la fiche de la station. Le lecteur Windows utilise Direct3D 11 pour les flux 1080p compatibles, Qt en secours et DirectShow pour la caméra. Le calage DMA-BUF et les réglages système du Pi restent propres à Linux. Les [essais sur Celeron N5095](ESSAIS.md#station-windows-x64-et-webcam-usb) couvrent deux réceptions en fenêtre et un retour caméra simultané. Deux sorties physiques restent à tester sur ce PC.
 
 ## Essai sur Mac sans réseau externe
 

@@ -19,6 +19,7 @@ for f in ('win_media.py','win_display.py','diagnostic.py','bench_x64.py'):
 shutil.copy(w/'out/Arborescence.exe',dest)
 shutil.copy(w/'out/libarbo.dll',rt/'build')
 shutil.copy(w/'out/arbo_render.dll',rt/'build')
+shutil.copy(w/'out/arbo_camera.exe',rt)
 shutil.copy('build/VMX.txt',dest)
 shutil.copy('LICENSE',dest)
 shutil.copy('windows/LISEZ-MOI.txt',dest)

@@ -1,6 +1,28 @@
 import Foundation
 @main struct TestFleet {
     static func main() throws {
+        let caps=CameraCaps(modes:[
+            CaptureMode(width:1920,height:1080,format:"mjpeg",rates:[29.97,30,60]),
+            CaptureMode(width:1920,height:1080,format:"yuyv422",rates:[5])
+        ],controls:[CaptureControl(key:"brightness",label:"Luminosité",min:-128,max:127,step:1,value:0)],note:"")
+        var tx=Patch()
+        tx.selectCamera("USB",caps)
+        precondition(tx.format=="mjpeg" && caps.validate(tx))
+        tx.fps=29.97
+        tx.settings=["brightness":20]
+        for proto in ["NDI","OMT"] {
+            tx.proto=proto
+            let raw=try JSONSerialization.data(withJSONObject:tx.command(2))
+            var restored=Patch()
+            restored.apply(try JSONDecoder().decode(WireRoute.self,from:raw))
+            precondition(restored==tx && caps.validate(restored))
+        }
+        tx.select(caps.modes[1])
+        precondition(tx.fps==5 && tx.format=="yuyv422")
+        tx.fps=30
+        precondition(!caps.validate(tx))
+        tx.selectCamera("CSI",nil)
+        precondition(tx.settings==nil && tx.format==nil)
         var retries=SSHRetry()
         for seconds in [4,8,16,32,60,60] {
             precondition(retries.next("Connection refused")==seconds)

@@ -7,7 +7,7 @@ import subprocess
 import sys
 import threading
 import time
-from common import ROOT, P, I, native, profile
+from common import ROOT, P, I, native, camera_size, camera_rate
 from pi_media import capture_command, camera_frames
 
 S, B, L = C.c_char_p, C.c_bool, C.c_int64
@@ -153,7 +153,7 @@ class Publisher:
     def send(self,buf,w,h,fps,fmt='I420'):
         if fmt not in ('I420','BGRX') or len(buf)<w*h*(3 if fmt=='I420' else 8)//2:
             raise ValueError('Tampon NDI invalide')
-        f=Video(w,h,fourcc(fmt),fps,1,w/h,1,2**63-1,C.addressof(buf),
+        f=Video(w,h,fourcc(fmt),*camera_rate(fps),w/h,1,2**63-1,C.addressof(buf),
                 w if fmt=='I420' else w*4,None,0)
         self.lib.send_send_video_v2(self.tx,C.byref(f))
 
@@ -163,11 +163,13 @@ class Publisher:
             self.tx=None
 
 class Camera:
-    def __init__(self,device,w,h,fps,name,notify):
-        if profile(h,fps)[0]!=w or not re.fullmatch(r'[\w .-]{1,26}',name):
+    def __init__(self,device,w,h,fps,name,notify,fmt="",settings=None,cap=None):
+        if not camera_size(w,h,fps) or not re.fullmatch(r'[\w .-]{1,26}',name):
             raise ValueError('Nom ou profil NDI invalide')
         self.device=device
-        self.command=capture_command(device,w,h,fps)
+        self.fmt,self.settings,self.cap=fmt,settings or {},cap or {}
+        self.pending_settings,self.result=None,''
+        self.command=capture_command(device,w,h,fps,fmt)
         self.w,self.h,self.fps=w,h,fps
         self.name,self.notify=name,notify
         self.stopped=threading.Event()

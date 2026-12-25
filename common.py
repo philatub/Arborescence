@@ -162,3 +162,50 @@ class Playout:
         target = self.origin + (self.seq+self.frames)*period//num
         self.seq += 1
         return target
+
+# Camera profiles are negotiated with the driver. Unlike the Mac generator
+# they also include non-16:9 sizes and fractional video rates.
+def camera_rate(fps):
+    import fractions
+    if type(fps) not in (int,float) or not 1 <= fps <= 60:
+        raise ValueError('Cadence de capture hors plage')
+    for base in (24,30,60):
+        if abs(fps-base*1000/1001)<.001:
+            return base*1000,1001
+    r=fractions.Fraction(str(fps)).limit_denominator(10000)
+    return r.numerator,r.denominator
+
+def camera_size(w,h,fps):
+    return (type(w) is int and type(h) is int and 16<=w<=3840 and 16<=h<=2160
+            and not (w%2 or h%2) and type(fps) in (float,int)
+            and 1<=fps<=(30 if w>1920 or h>1080 else 60))
+
+def camera_modes(rows):
+    modes={}
+    for fmt,w,h,rate in rows:
+        fps=round(rate,3)
+        if camera_size(w,h,fps):
+            modes.setdefault((fmt,w,h),set()).add(fps)
+    return [dict(format=f,width=w,height=h,rates=sorted(r)) for (f,w,h),r in modes.items()]
+
+def validate_controls(cap,values,fps):
+    import math
+    if not isinstance(values,dict):
+        raise ValueError('Réglages de capture invalides')
+    settings={}
+    allowed={c['key']:c for c in cap.get('controls',[])}
+    for k,v in values.items():
+        c=allowed.get(k)
+        if (not c or type(v) not in (float,int) or not c['min']<=v<=c['max']
+                or not math.isclose((v-c['min'])/c['step'],round((v-c['min'])/c['step']),abs_tol=.00001)
+                or (c.get('choices') and str(int(v)) not in c['choices'])):
+            raise ValueError('Réglage non proposé par la source · '+str(k)[:60])
+        if k=='ExposureTime' and v>1000000/fps:
+            raise ValueError('Temps de pose supérieur à la durée d’une image')
+        settings[k]=int(v) if c['step']>=1 else round(v,5)
+    for k in list(settings):
+        c=allowed[k]
+        if c.get('mode'):
+            if settings.setdefault(c['mode'],c['manual'])!=c['manual']:
+                raise ValueError('Passer en manuel · '+c['label'])
+    return settings

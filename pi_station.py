@@ -11,7 +11,7 @@ import sys
 import time
 import uuid
 
-VERSION='0.3.2'
+VERSION='0.4.0'
 WINDOWS=sys.platform=='win32'
 if WINDOWS:
     import win_media
@@ -273,9 +273,10 @@ def run():
             if not lane.job:
                 return {}
             if not lane.n:
+                worker=lane.job.worker
                 return dict(op='send',lane=3,protocol=lane.protocol.currentText(),
                             camera=lane.source.currentData() or '',ip=lane.screen.currentData() or '',
-                            height=int(lane.mode.currentText().split()[-1]),fps=int(lane.rate.currentText()))
+                            width=worker.w,height=worker.h,fps=worker.fps,format=worker.fmt,settings=worker.settings)
             return dict(op='receive',lane=i,protocol=lane.protocol.currentText(),
                         address=lane.started_address,display=lane.started_display,
                         full=bool(lane.mode.currentIndex()),sync=lane.clocked,latency=lane.delay_frames)
@@ -331,7 +332,7 @@ def run():
                 elif op=='network':
                     network_save(d)
                     self.message='Profil Ethernet enregistré pour la prochaine reconnexion'
-                elif op in ('receive','send','stop','refresh','status'):
+                elif op in ('receive','send','stop','refresh','status','adjust'):
                     if op=='receive' and d.get('display'):
                         names=[s.name() for s in displays()]
                         if d['display'] not in names:

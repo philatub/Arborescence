@@ -41,7 +41,7 @@ Le module Wayland utilise des tampons DMA-BUF issus du tas CMA du Pi. Il sélect
 
 En plein écran direct, la cadence affichée provient des notifications de présentation du compositeur. En fenêtre, la cadence correspond aux images soumises à Qt. Les formats incompatibles et les autres tailles d’écran reviennent au rendu Qt. La variable `ARBO_QT_ONLY=1` désactive le rendu direct. La touche F du mode direct relance la voie en fenêtre. Les horloges de balayage des deux HDMI restent indépendantes.
 
-La capture CSI 1080p30 emprunte le tampon YUV420 de Picamera2 pendant l’encodage. La variable `ARBO_CAMERA_PIPE=1` rétablit le passage par rpicam-vid. Sur les webcams, la station contrôle les modes discrets V4L2 et privilégie MJPEG lorsqu’il est proposé au format demandé. Le pilote et le capteur peuvent encore réduire la cadence réelle.
+La capture CSI 1080p30 emprunte le tampon YUV420 de Picamera2 pendant l’encodage. La variable `ARBO_CAMERA_PIPE=1` permet le passage par rpicam-vid en l’absence de profil CSI explicite et de réglages manuels. Sur les webcams, la station contrôle les modes discrets V4L2 et privilégie MJPEG lorsqu’il est proposé au format demandé. Le pilote et le capteur peuvent encore réduire la cadence réelle.
 
 ## Activer NDI en option
 
@@ -66,7 +66,7 @@ En console sans bureau, le banc `receiver.py --kms` permet un essai séparé ave
 
 ## SEND
 
-Sélectionner la caméra USB ou la caméra sur nappe (CSI), son interface IP et le profil. Commencer en 1080p30. Les choix 480p, 720p et 1080p vont de 24 à 60 i/s. Le 2160p propose 24, 25 ou 30 i/s. Réduire la définition si nécessaire. **Émettre** annonce la source NDI ou publie le service OMT sur le port TCP 6510. Le texte « En attente » indique que la source est annoncée. La capture débute à l’abonnement d’un récepteur vidéo. Le compteur d’envoi apparaît pendant la transmission.
+Sélectionner la caméra USB ou la caméra sur nappe (CSI), son interface IP et le profil. Commencer en 1080p30. Les modes disponibles dépendent du périphérique. Le 2160p reste limité à 30 i/s. Sur le Mac, [les réglages de capture](README.md#piloter-une-capture-depuis-la-régie-mac) sont accessibles depuis la fiche de la station. Réduire la définition si nécessaire. **Émettre** annonce la source NDI ou publie le service OMT sur le port TCP 6510. Le texte « En attente » indique que la source est annoncée. La capture débute à l’abonnement d’un récepteur vidéo. Le compteur d’envoi apparaît pendant la transmission.
 
 **Tout récepteur ayant accès à la source peut s’abonner à la caméra annoncée.** Utiliser un réseau de confiance et cliquer sur **Arrêter** après usage. La station ne fait aucun enregistrement. L’image seule est transmise. Les profils proposés ne sont pas tous disponibles sur chaque caméra. Si la capture échoue, vérifier `v4l2-ctl --list-formats-ext -d /dev/video0` en adaptant le numéro, ou `rpicam-vid --list-cameras` sur les systèmes récents.
 

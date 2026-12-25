@@ -4,10 +4,49 @@ import Combine
 import Darwin
 import CryptoKit
 
+struct CaptureMode: Decodable, Equatable, Identifiable {
+    let width,height:Int
+    let format:String
+    let rates:[Double]
+    var id:String { "\(width) × \(height)" + (format.isEmpty ? "" : " · "+format.uppercased()) }
+    static let legacy=[(1920,1080),(1280,720),(640,480),(3840,2160)].map {
+        CaptureMode(width:$0.0,height:$0.1,format:"",rates:$0.1==2160 ? [24,25,30] : [24,25,30,50,60])
+    }
+}
+struct CaptureControl: Decodable, Identifiable, Equatable {
+    let key,label:String
+    let min,max,step,value:Double
+    var choices:[String:String]?
+    var mode:String?
+    var manual:Double?
+    var id:String { key }
+}
+struct CameraCaps: Decodable, Equatable {
+    let modes:[CaptureMode]
+    let controls:[CaptureControl]
+    let note:String
+    var profiles:[CaptureMode] { modes.isEmpty ? CaptureMode.legacy : modes }
+    func match(_ p:Patch) -> CaptureMode? {
+        let options=profiles.filter { $0.height==p.height && $0.width==p.captureWidth &&
+            (p.format==nil || p.format==$0.format) }
+        return options.first(where:{$0.rates.contains(p.fps)}) ?? options.first
+    }
+    func validate(_ p:Patch) -> Bool {
+        guard match(p)?.rates.contains(p.fps)==true else{return false}
+        return (p.settings ?? [:]).allSatisfy { key,value in
+            guard let c=controls.first(where:{$0.key==key}),value>=c.min,value<=c.max else{return false}
+            return key != "ExposureTime" || value<=1_000_000/p.fps
+        }
+    }
+}
+
 struct WireRoute: Decodable {
     var address, display, camera, ip: String?
     var full, sync: Bool?
-    var height, fps, latency: Int?
+    var height, width, latency: Int?
+    var fps:Double?
+    var format:String?
+    var settings:[String:Double]?
     var `protocol`: String?
 }
 struct LaneState: Decodable {
@@ -30,6 +69,8 @@ struct Snapshot: Decodable {
     var network:[String:String]?
     var confirming:Bool?
     var startup:[WireRoute]?
+    var capture:[String:CameraCaps]?
+    var captureResult:String?
 }
 struct Patch: Codable, Equatable {
     var proto="OMT", address="", display="", camera="", ip=""
@@ -46,7 +87,24 @@ struct Patch: Codable, Equatable {
             if newValue==0 {sync=false}
         }
     }
-    var height=1080, fps=30
+    var height=1080, fps=30.0
+    var width:Int?
+    var format:String?
+    var settings:[String:Double]?
+    var captureWidth:Int { width ?? [480:640,720:1280,1080:1920,2160:3840][height] ?? 0 }
+    mutating func select(_ m:CaptureMode) {
+        width=m.width; height=m.height; format=m.format.isEmpty ? nil : m.format
+        if !m.rates.contains(fps) {
+            fps=m.rates.min(by:{abs($0-30)<abs($1-30)}) ?? 30
+        }
+    }
+    mutating func selectCamera(_ device:String, _ caps:CameraCaps?) {
+        camera=device; settings=nil; format=nil
+        let profiles=caps?.profiles ?? CaptureMode.legacy
+        if let m=profiles.first(where:{$0.width==captureWidth && $0.height==height && $0.rates.contains(fps)})
+            ?? profiles.first(where:{$0.width==1920 && $0.height==1080 && $0.rates.contains(30)})
+            ?? profiles.first { select(m) }
+    }
     var title=""
     mutating func apply(_ r:WireRoute) {
         proto=r.protocol ?? "OMT"
@@ -54,11 +112,13 @@ struct Patch: Codable, Equatable {
         full=r.full ?? true; sync=r.sync ?? false; latency=r.latency
         camera=r.camera ?? ""; ip=r.ip ?? ""
         height=r.height ?? 1080; fps=r.fps ?? 30
+        width=r.width;format=r.format;settings=r.settings
     }
     func command(_ i:Int) -> [String:Any] {
         if i==2 {
             return ["op":"send","lane":3,"protocol":proto,"camera":camera,"ip":ip,
-                    "fps":fps,"height":height]
+                    "fps":fps,"height":height,"width":captureWidth,"format":format ?? "",
+                    "settings":settings ?? [:]]
         }
         return ["op":"receive","lane":i+1,"protocol":proto,"address":address,
                 "display":display,"full":full,"latency":reserve,"sync":proto=="OMT" && sync && reserve>0]
@@ -353,7 +413,13 @@ final class Station:ObservableObject, Identifiable {
     func canStart(_ i:Int)->Bool {
         let p=entry.patches[i]
         guard connected,!snapshot.lanes[i].active,!updating,p.proto=="OMT" || snapshot.ndiReady else{return false}
-        if i==2 {return snapshot.cameras[p.camera] != nil && (p.proto=="NDI" || snapshot.interfaces.contains(p.ip))}
+        if i==2 {
+            guard snapshot.cameras[p.camera] != nil,p.proto=="NDI" || snapshot.interfaces.contains(p.ip) else{return false}
+            if let caps=snapshot.capture?[p.camera] { return caps.validate(p) }
+            return p.format==nil && (p.settings ?? [:]).isEmpty && CaptureMode.legacy.contains {
+                $0.height==p.height && $0.width==p.captureWidth && $0.rates.contains(p.fps)
+            }
+        }
         return !p.address.isEmpty && snapshot.screens.contains(p.display)
     }
     func start(_ i:Int) {

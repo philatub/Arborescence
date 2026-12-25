@@ -1,4 +1,4 @@
-Arborescence 0.3.2 · Station Windows x64 · Prototype de test privé
+Arborescence 0.4.0 · Station Windows x64 · Prototype de test privé
 
 Windows 10 ou 11 x64, processeur SSE4.2. L’archive contient le lanceur,
 le moteur OMT/VMX1, Python, Qt et FFmpeg. Aucune installation de Python
@@ -53,7 +53,12 @@ le codec VMX, l'affichage et les codecs Intel H.264 et MJPEG sur mire.
 runtime\python.exe runtime\bench_x64.py
 Ajouter --usb pour ouvrir brièvement HD Camera sans diffuser ses images.
 
-Dans SEND, choisir la caméra DirectShow et un profil pris en charge.
+Dans SEND, choisir la caméra ou la carte DirectShow et un profil disponible.
+La régie Mac interroge le pilote après un clic sur Actualiser. Le module
+arbo_camera.exe relève les plages des réglages et transmet les corrections
+d’image. Un périphérique sans commande d’exposition peut néanmoins proposer
+des réglages de couleur. Les cadences indiquées dépendent du format choisi.
+Vérifier la cadence mesurée une fois le récepteur connecté.
 Commencer à 1920 × 1080, 30 i/s. La caméra s’active à la première connexion.
 L’émission OMT utilise le port TCP 6510. Autoriser la station uniquement
 sur le réseau privé de régie. Pour NDI, installer séparément le runtime
@@ -61,7 +66,7 @@ NDI x64. La variable ARBO_NDI_LIBRARY accepte le chemin complet de sa DLL.
 
 La commande à distance est facultative. Activer le serveur OpenSSH Windows
 pour le compte qui utilise le bureau. La station ouverte annonce sa présence
-par Bonjour si sshd fonctionne. Dans la régie Mac 0.3.2, choisir Windows x64
+par Bonjour si sshd fonctionne. Dans la régie Mac 0.4.0, choisir Windows x64
 et le compte Windows. Le même utilisateur doit avoir ouvert la station
 sur le bureau avant la connexion SSH. La régie ne lance pas de bureau.
 Pour continuer sans le Mac, laisser la station ouverte. Fermer sa fenêtre

@@ -47,3 +47,4 @@ done
 zig c++ -target x86_64-windows-gnu -O3 -s -shared "$W"/{vmxcodec_avx2,vmxcodec_x86,vmxcodec,codec}.o -o "$W/out/libarbo.dll"
 zig cc -target x86_64-windows-gnu -O2 -s -municode -Wl,--subsystem,windows windows/launcher.c -o "$W/out/Arborescence.exe"
 zig c++ -target x86_64-windows-gnu -O3 -std=c++17 -msse4.2 -s -shared windows/render.cpp -ld3d11 -luser32 -o "$W/out/arbo_render.dll"
+zig c++ -target x86_64-windows-gnu -O2 -s -municode windows/camera.cpp -lole32 -loleaut32 -lstrmiids -luuid -o "$W/out/arbo_camera.exe"

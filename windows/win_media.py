@@ -29,19 +29,24 @@ def cameras():
                         creationflags=subprocess.CREATE_NO_WINDOW)
     return parse_devices(proc.stderr.decode('utf-8','replace'))
 
-def capture_command(device,w,h,fps):
-    match=re.fullmatch(r'dshow:(\d+):([^\r\n\0]+)',device)
-    if not match:
-        raise ValueError('Caméra DirectShow invalide')
-    return [ffmpeg(),'-nostdin','-v','error','-f','dshow','-video_device_number',match[1],
-            '-video_size',f'{w}x{h}','-framerate',str(fps),'-i','video='+match[2],
-            '-an','-pix_fmt','yuv420p','-fps_mode','passthrough','-f','rawvideo','pipe:1']
+def capture_command(device,w,h,fps,fmt=''):
+    from common import camera_rate
+    idx,name=directshow(device)
+    num,den=camera_rate(fps)
+    options=[]
+    if fmt:
+        if not re.fullmatch(r'[a-z0-9_]+',fmt):
+            raise ValueError('Format DirectShow invalide')
+        options=['-vcodec' if fmt in ('mjpeg','h264','hevc','dvvideo') else '-pixel_format',fmt]
+    return [ffmpeg(),'-nostdin','-v','error','-f','dshow','-video_device_number',idx,
+            *options,'-video_size',f'{w}x{h}','-framerate',str(num) if den==1 else f'{num}/{den}',
+            '-i','video='+name,'-an','-pix_fmt','yuv420p','-fps_mode','passthrough','-f','rawvideo','pipe:1']
 
 def camera_commands(cam):
     """Only try the proven DirectShow profile by default. Never open a camera here."""
     setting=os.getenv('ARBO_MJPEG_QSV','auto')
     tested=(cam.device=='dshow:0:HD Camera' and (cam.w,cam.h,cam.fps)==(1920,1080,30))
-    if setting=='1' or (setting=='auto' and tested):
+    if getattr(cam,'fmt','') in ('','mjpeg') and (setting=='1' or (setting=='auto' and tested)):
         pos=cam.command.index('-i')
         yield 'MJPEG QSV',cam.command[:pos]+['-c:v','mjpeg_qsv','-async_depth','1']+cam.command[pos:]
     yield 'CPU',cam.command
@@ -170,3 +175,70 @@ def relay(pipe,show,limit):
         if not show:
             sys.stdout.buffer.write(reply)
             sys.stdout.buffer.flush()
+
+# DirectShow identity is the friendly name plus its zero-based occurrence.
+def directshow(device):
+    m=re.fullmatch(r'dshow:(\d+):([^\r\n\0]+)',device)
+    if not m:
+        raise ValueError('Caméra DirectShow invalide')
+    return m.groups()
+
+def parse_options(text):
+    from common import camera_modes
+    rows=[]
+    for fmt,w,h,low,x,y,high in re.findall(
+            r'(?:pixel_format|vcodec)=(\w+)\s+min s=(\d+)x(\d+) fps=([\d.]+)\s+max s=(\d+)x(\d+) fps=([\d.]+)',text):
+        a,b=round(float(low),3),round(float(high),3)
+        # Some drivers return 59.9999 or 60.0002 due to 100 ns units.
+        for u,v in [(int(w),int(h)),(int(x),int(y))]:
+            for rate in {a,b,5,10,15,20,23.976,24,25,29.97,30,50,59.94,60}:
+                if a<=rate<=b:
+                    rows.append((fmt,u,v,rate))
+    return camera_modes(rows)
+
+def direct_controls(text):
+    labels=(['Panoramique','Inclinaison','Rotation','Zoom','Exposition (log₂ s)','Iris','Mise au point'],
+            ['Luminosité','Contraste','Teinte','Saturation','Netteté','Gamma','Couleur',
+             'Balance des blancs (K)','Contre-jour','Gain'])
+    result=[]
+    for line in text.splitlines():
+        group,i,lo,hi,step,value,flags,current=map(int,line.split())
+        key=f'ds{group}_{i}'
+        label=labels[group][i]
+        c=dict(key=key,label=label,min=lo,max=hi,step=max(1,step),value=value)
+        if flags&1:
+            c.update(mode=key+'_auto',manual=0)
+            result.append(dict(key=c['mode'],label=label+' · Mode',min=0,max=1,step=1,
+                               value=current&1,choices={'0':'Manuel','1':'Auto'}))
+        result.append(c)
+    return result
+
+def driver(device,*args):
+    return subprocess.run([str(ROOT/'arbo_camera.exe'),*directshow(device),*args],capture_output=True,
+                          timeout=5,check=True,creationflags=subprocess.CREATE_NO_WINDOW).stdout.decode('ascii')
+
+def capabilities(device):
+    idx,name=directshow(device)
+    p=subprocess.run([ffmpeg(),'-nostdin','-hide_banner','-f','dshow','-video_device_number',idx,
+                      '-list_options','true','-i','video='+name],capture_output=True,timeout=8,
+                     creationflags=subprocess.CREATE_NO_WINDOW)
+    modes=parse_options(p.stderr.decode('utf-8','replace'))
+    try:
+        controls=direct_controls(driver(device))
+    except (OSError,subprocess.SubprocessError):
+        controls=[]
+    return dict(modes=modes,controls=controls,note='DirectShow · Cadences proposées dans les plages du pilote.')
+
+def apply_controls(device,values,cap):
+    args=[]
+    for c in cap['controls']:
+        key=c['key']
+        if key.endswith('_auto') or not (key in values or key+'_auto' in values):
+            continue
+        group,i=key[2:].split('_')
+        args.extend([group,i,str(int(values.get(key,c['value']))),'1' if values.get(key+'_auto') else '2'])
+    if args:
+        try:
+            driver(device,*args)
+        except (OSError,subprocess.SubprocessError) as e:
+            raise ValueError('Le pilote Windows refuse ces réglages. Vérifier la disponibilité de la source.') from e

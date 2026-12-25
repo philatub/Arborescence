@@ -14,8 +14,8 @@ import threading
 import time
 from collections import deque
 from PyQt5 import QtCore as Q, QtGui as G, QtWidgets as W
-from common import ROOT, profile, LATENCIES, LATENCY_LABELS, latency_frames, Playout
-from pi_media import Camera, Stream, cameras, interfaces, endpoint
+from common import ROOT, FORMATS, RATES, validate_controls, LATENCIES, LATENCY_LABELS, latency_frames, Playout
+from pi_media import Camera, Stream, cameras, interfaces, endpoint, inspect_camera
 
 STYLE = """
 QWidget { background:#15191f; color:#f0f3f8; font:14px 'DejaVu Sans'; }
@@ -161,8 +161,10 @@ class Lane(W.QGroupBox):
             grid.addWidget(self.latency,2,0)
             grid.addWidget(self.sync,2,1,1,2)
         else:
-            self.mode = combo(['1920 × 1080','1280 × 720','640 × 480','3840 × 2160'])
-            self.rate = combo(['30','25','24','50','60'])
+            self.mode,self.rate=combo([]),combo([])
+            self.capabilities={}
+            self.settings={}
+            self.source.currentIndexChanged.connect(self.camera_changed)
             self.mode.currentIndexChanged.connect(self.limit_rate)
             self.name = W.QLineEdit('Caméra PC' if sys.platform=='win32' else 'Caméra Pi')
             self.name.setMaxLength(26)
@@ -226,11 +228,41 @@ class Lane(W.QGroupBox):
         elif self.source.count():
             self.source.setCurrentIndex(min(self.n-1,self.source.count()-1))
 
-    def limit_rate(self, idx):
-        if idx==3 and int(self.rate.currentText())>30:
-            self.rate.setCurrentIndex(0)
-        for i in (3,4):
-            self.rate.model().item(i).setEnabled(idx!=3)
+    def camera_changed(self,*_):
+        self.settings={}
+        cap=self.capabilities.get(self.source.currentData(),{})
+        modes=cap.get('modes') or [dict(width=FORMATS[h],height=h,format='',
+                rates=[r for r in RATES if h!=2160 or r<=30]) for h in (1080,720,480,2160)]
+        self.mode.clear()
+        for m in modes:
+            self.mode.addItem(f"{m['width']} × {m['height']}  {m['format']}".strip(),m)
+        best=min(range(len(modes)),key=lambda i:(modes[i]['height']!=1080,30 not in modes[i]['rates']))
+        self.mode.setCurrentIndex(best)
+
+    def limit_rate(self,idx):
+        old=self.rate.currentData()
+        self.rate.clear()
+        if idx<0:
+            return
+        rates=self.mode.itemData(idx)['rates']
+        for r in rates:
+            self.rate.addItem(f'{r:g}',r)
+        self.rate.setCurrentIndex(rates.index(old) if old in rates else min(range(len(rates)),key=lambda i:abs(rates[i]-30)))
+
+    def select_capture(self,d):
+        h,fps=d['height'],d['fps']
+        w=d.get('width',FORMATS.get(h))
+        fmt=d.get('format','')
+        for i in range(self.mode.count()):
+            m=self.mode.itemData(i)
+            if ((w,h)==(m['width'],m['height']) and fps in m['rates']
+                    and (not fmt or fmt==m['format'])):
+                cap=self.capabilities.get(self.source.currentData(),{})
+                self.settings=validate_controls(cap,d.get('settings',{}),fps)
+                self.mode.setCurrentIndex(i)
+                self.rate.setCurrentIndex(m['rates'].index(fps))
+                return
+        raise ValueError('Profil absent de cette source. Actualiser les sources.')
 
     def receive(self,buf,w,h,pts,num,den):
         # The decoder reuses its buffer immediately. One detached copy per frame.
@@ -337,9 +369,12 @@ class Lane(W.QGroupBox):
                 ndi=self.protocol.currentIndex()==1
                 if not self.source.currentData() or (not ndi and not self.screen.currentData()):
                     raise ValueError('Choisir la caméra et, en OMT, son interface réseau')
-                w,h=map(int,self.mode.currentText().split(' × '))
-                args=(self.source.currentData(),w,h,int(self.rate.currentText()),
-                      self.name.text().strip(),lambda text:self.job.note.emit(text))
+                m=self.mode.currentData()
+                cap=self.capabilities.get(self.source.currentData(),{})
+                fps=self.rate.currentData()
+                settings=validate_controls(cap,self.settings,fps)
+                args=(self.source.currentData(),m['width'],m['height'],fps,
+                      self.name.text().strip(),lambda text:self.job.note.emit(text),m['format'],settings,cap)
                 worker=ndi_media.Camera(*args) if ndi else Camera(self.screen.currentData(),6510,*args)
             self.job=Job(worker,self)
             self.job.done.connect(self.finish)
@@ -394,7 +429,8 @@ class Lane(W.QGroupBox):
 
 
 def setup():
-    return dict(cameras=cameras(),interfaces=interfaces())
+    devices=cameras()
+    return dict(cameras=devices,interfaces=interfaces(),capture={k:inspect_camera(k) for k in devices})
 
 
 class Console(W.QWidget):
@@ -477,7 +513,7 @@ class Console(W.QWidget):
                 lane.screen.clear()
                 lane.screen.addItems([f'{n+1} · {s.name()}' for n,s in enumerate(displays())])
                 lane.screen.setCurrentIndex(min(i,lane.screen.count()-1))
-        if not self.lanes[2].job:
+        if not self.lanes[2].job and self.resources.state()==Q.QProcess.NotRunning:
             self.resources.start(sys.executable,[str(ROOT/'pi_app.py'),'--devices'])
         self.discovery.start(sys.executable,[str(ROOT/'pi_media.py')])
 
@@ -488,13 +524,22 @@ class Console(W.QWidget):
         if code:
             lane.state.setText('Détection indisponible · vérifier DirectShow' if sys.platform=='win32' else 'Détection indisponible · vérifier v4l2-ctl')
             return
-        d=json.loads(bytes(self.resources.readAllStandardOutput()))
+        try:
+            d=json.loads(bytes(self.resources.readAllStandardOutput()))
+        except ValueError:
+            lane.state.setText('Réponse de détection invalide')
+            return
+        previous=lane.source.currentData(),lane.screen.currentData()
+        lane.capabilities=d['capture']
         lane.source.clear()
         lane.screen.clear()
         for key,label in d['cameras'].items():
             lane.source.addItem(label,key)
         for ip,nic in d['interfaces']:
             lane.screen.addItem(nic+' · '+ip,ip)
+        for box,key in zip((lane.source,lane.screen),previous):
+            if key and box.findData(key)>=0:
+                box.setCurrentIndex(box.findData(key))
         lane.state.setText('Prêt · émission sur demande' if lane.source.count() else 'Aucune caméra détectée')
 
     def discovery_ready(self,code,*_):
@@ -529,6 +574,16 @@ class Console(W.QWidget):
                 return
             if op=='refresh' and self.scan.isEnabled():
                 self.refresh()
+            if op=='adjust':
+                lane=self.lanes[2]
+                if not lane.job or lane.job.worker.device!=d.get('camera'):
+                    raise ValueError('Cette source n’est plus en émission')
+                worker=lane.job.worker
+                if worker.pending_settings is not None:
+                    raise ValueError('Réglage déjà en attente')
+                values=validate_controls(worker.cap,d['settings'],worker.fps)
+                worker.result=''
+                worker.pending_settings=values
             if op in ('receive','stop','send'):
                 idx=int(d.get('lane',3))-1
                 if idx not in (0,1,2):
@@ -559,15 +614,13 @@ class Console(W.QWidget):
                     proto=['OMT','NDI'].index(d.get('protocol','OMT'))
                     if proto and not self.ndi_ready:
                         raise ValueError('NDI indisponible')
-                    profile(d['height'],d['fps'])
                     lane.protocol.setCurrentIndex(proto)
                     for widget,key in [(lane.source,'camera'),(lane.screen,'ip')][:1 if proto else 2]:
                         j=widget.findData(d[key])
                         if j<0:
                             raise ValueError('Caméra ou interface absente')
                         widget.setCurrentIndex(j)
-                    lane.mode.setCurrentIndex([1080,720,480,2160].index(d['height']))
-                    lane.rate.setCurrentIndex([30,25,24,50,60].index(d['fps']))
+                    lane.select_capture(d)
                     lane.action(True)
                 else:
                     raise ValueError('Commande invalide')
@@ -582,6 +635,10 @@ class Console(W.QWidget):
                cameras={tx.source.itemData(i):tx.source.itemText(i) for i in range(tx.source.count())},
                interfaces=[tx.screen.itemData(i) for i in range(tx.screen.count())],
                lanes=[dict(active=bool(lane.job),state=lane.state.text()) for lane in self.lanes])
+        d['capture']=tx.capabilities
+        if tx.job:
+            w=tx.job.worker
+            d['captureResult']='En attente de la prochaine image' if w.pending_settings is not None else w.result
         return d
 
     def report(self,error=''):
