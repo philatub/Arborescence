@@ -513,3 +513,23 @@ python3 tests/ndi_receive.py --protocol omt 192.0.2.20:6510 --seconds 75
 ```
 
 La sonde décode les images en mémoire sans les enregistrer ni les afficher. Elle écarte les trois premières secondes à partir de la première image reçue. Vérifier la définition et la cadence déclarées, puis diviser le nombre d’intervalles par la durée entre première et dernière images retenues. Le 95ᵉ percentile et le maximum des intervalles décrivent la régularité des arrivées après décodage. Le compteur `ptsGaps` repère les écarts entre horodatages source supérieurs à une période et demie. Il reste indéterminé si les horodatages sont absents ou ne progressent pas. Ces valeurs ne mesurent ni la latence de bout en bout ni le rafraîchissement physique d’un écran.
+
+### Liaison Ethernet et règle vidéo
+
+Les deux interfaces Ethernet indiquent 1 Gbit/s. La vérification sur le PC a montré que les règles entrantes TCP et UDP de l’exécutable graphique `Arborescence\runtime\pythonw.exe` désignaient l’ancienne adresse du Mac. Sur ce banc, ces deux règles visent désormais `LocalSubnet`, avec le profil **Privé** et l’interface **Ethernet** du PC. Les valeurs ont été vérifiées dans la configuration enregistrée et dans les règles actives. Les règles SSH restent inchangées.
+
+Ce choix convient à un réseau de régie de confiance dont les adresses peuvent changer. Tout poste du sous-réseau local peut demander la vidéo quand SEND est actif. Le changement de règles est propre au PC d’essai. Le dépôt ne déploie pas ces deux règles.
+
+### Mesures après correction du filtrage
+
+Le PC assure la capture et l’émission. Le Mac reçoit directement les flux sur Ethernet et décode chaque image en mémoire, sans lecteur local sur le PC. Les trois essais utilisent le décodage MJPEG Quick Sync sur le PC et le même chronométrage sur le Mac. La charge CPU et le débit sortant sont des moyennes des relevés de la station Windows, tous processus et flux confondus.
+
+| Passage | Durée (s) | Images décodées | Mac (i/s) | P95 (ms) | Max. (ms) | Écarts PTS > 100 ms | CPU du PC | Sortie PC (Mbit/s) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| NDI principal 1 | 75,658 | 1 121 | 14,803 | 110,07 | 231,83 | 20 | 50,29 % | 149,92 |
+| OMT HQ | 76,046 | 1 142 | 15,004 | 94,73 | 456,81 | 63 | 47,31 % | 162,31 |
+| NDI principal 2 | 76,145 | 1 138 | 14,932 | 119,32 | 258,34 | 15 | 47,73 % | 147,46 |
+
+Les trois passages ont fourni des images de 3840 × 2160 avec une cadence déclarée de 15/1. Une consultation des règles Windows a eu lieu pendant le premier passage NDI. La seconde mesure NDI a été réalisée sans cette opération. L’écart entre les deux résultats ne suffit pas à en attribuer la cause à cette consultation.
+
+À 15 i/s, une image est attendue toutes les 66,7 ms. En OMT HQ, la cadence moyenne atteint la cible et 95 % des intervalles mesurés sont inférieurs ou égaux à 94,73 ms. Le plus grand intervalle atteint toutefois 456,81 ms, contre 258,34 ms au maximum sur les deux passages NDI. Aucun des essais ne garantit une projection sans saccades. Les écarts PTS indiquent des irrégularités dans les horodatages reçus. Ils ne permettent pas de compter les paquets perdus ni de localiser la cause des irrégularités.
