@@ -397,19 +397,28 @@ def discover():
 class SendMeter:
     # Count completed sends. CSI gaps are sequence numbers; USB only exposes
     # raw bytes, so report its cadence deficit explicitly as an estimate.
-    def __init__(self,cam):
+    def __init__(self,cam,tcp_probe=None,tcp_mode='direct'):
         self.cam=cam
+        self.tcp_probe=tcp_probe
+        self.tcp_mode=tcp_mode
         self.last=None
+        self.ready=None
         self.total=self.lost=0
         self.start=None
         self.reset()
 
     def reset(self):
         self.frames=self.nbytes=self.encode=self.send=0
+        self.timing=[]
 
-    def add(self,size,begin,encoded,sequence):
+    def add(self,size,begin,encoded,sequence,ready=None,writing=None):
         now=time.monotonic()
         cam=self.cam
+        if ready is not None and self.ready is not None:
+            # Frame completion at FFmpeg stdout, not sensor exposure.
+            self.timing.append((ready-self.ready,begin-ready,encoded-begin,
+                                (writing or encoded)-encoded,now-(writing or encoded)))
+        self.ready=ready
         if self.start is None:
             self.start=self.first=now
             self.last=sequence
@@ -435,26 +444,84 @@ class SendMeter:
                      sendMs=round(1000*self.send/self.frames,2))
         text=f'{fps:.2f} i/s · {cam.w} × {cam.h}'
         if size:
+            if self.tcp_probe:
+                metrics['tcp']=self.tcp_probe()
+                metrics['tcpMode']=self.tcp_mode
             raw=cam.w*cam.h*(2 if cam.sampling=='422' else 1.5)
             metrics.update(mbps=round(8e-6*self.nbytes/elapsed,2),
                            ratio=round(raw*self.frames/self.nbytes,2),
                            target=omt_target(cam.h,cam.fps,cam.quality),threads=cam.threads,
                            quality=cam.quality,encodeMs=round(1000*self.encode/self.frames,2))
             text+=f" · {cam.quality} × {cam.threads} · {metrics['mbps']} Mbit/s · {metrics['ratio']}∶1 · {metrics['encodeMs']} ms"
+        if self.timing:
+            phases=('captureInterval','captureWait','encode','writeWait','write') if size else (
+                'captureInterval','captureWait',None,None,'ndiCall')
+            metrics['timingMs']={}
+            for name,values in zip(phases,zip(*self.timing)):
+                if name:
+                    v=sorted(values)
+                    metrics['timingMs'][name]=[round(1000*x,2) for x in
+                        (sum(v)/len(v),v[(95*len(v)-1)//100],v[-1])]
         cam.stats=metrics
         cam.notify(text+f" · {'Déficit estimé' if estimated else 'Pertes CSI'} {lost} ({metrics['lossPct']} %)"+(' · '+cam.engine if hasattr(cam,'engine') else ''))
         self.start=now
         self.reset()
 
 
-def send_frame(sock,info,meter,buffer,size,pts,begin,encoded,sequence):
+def remote_peer(sock):
+    try:
+        return sock.getpeername()[0]!=sock.getsockname()[0]
+    except OSError:
+        return False
+
+
+TCP_BLOCKS={'spread':32768,'balanced':16384,'paced':8192}
+
+def tcp_policy(width,height,fps,quality,mode):
+    eligible=sys.platform=='win32' and (width,height,fps)==(3840,2160,15)
+    if mode is not None:
+        if not eligible or mode not in ('direct',*TCP_BLOCKS):
+            raise ValueError('Mode TCP réservé à OMT UHD 15 i/s sous Windows')
+        return mode
+    if not eligible:
+        return 'direct'
+    setting=os.getenv('ARBO_OMT_PACING')
+    if setting=='1':
+        return 'paced'
+    return 'balanced' if quality=='HQ' and setting!='0' else 'direct'
+
+def write_payload(sock,data,paced):
+    if not paced:
+        sock.sendall(data)
+        return
+    # Aim for 22 ms per typical HQ frame (44 ms in the fine-grained mode).
+    # No second queue and no accumulated credit after a stall.
+    block=TCP_BLOCKS[paced]
+    interval=min(.00055 if paced=='spread' else .000275,
+                 (.045 if paced=='paced' else .023)*block/len(data))
+    due=time.monotonic()
+    for pos in range(0,len(data),block):
+        if pos:
+            due+=interval
+            remaining=due-time.monotonic()
+            if remaining>0:
+                time.sleep(remaining)
+            elif remaining < -interval:
+                due=time.monotonic()
+        sock.sendall(data[pos:pos+block])
+
+
+def send_frame(sock,info,meter,buffer,size,pts,begin,encoded,sequence,ready=None,paced=False):
+    writing=time.monotonic()
     sock.sendall(HEADER.pack(1,2,pts,0,size+32)+info)
-    sock.sendall(memoryview(buffer).cast('B')[:size])
-    meter.add(size,begin,encoded,sequence)
+    write_payload(sock,memoryview(buffer).cast('B')[:size],paced)
+    meter.add(size,begin,encoded,sequence,ready,writing)
 
 
 class Camera(Publisher):
-    def __init__(self,address,port,device,w,h,fps,name,notify,fmt="",settings=None,cap=None,quality="SQ",threads=0,sampling="420"):
+    def __init__(self,address,port,device,w,h,fps,name,notify,fmt="",settings=None,cap=None,quality="SQ",threads=0,sampling="420",tcp_mode=None):
+        self.requested_tcp_mode=tcp_mode
+        self.tcp_mode=tcp_policy(w,h,fps,quality,tcp_mode)
         if not camera_size(w,h,fps):
             raise ValueError('Profil caméra invalide')
         if not re.fullmatch(r'[\w .-]{1,26}',name):
@@ -503,7 +570,12 @@ class Camera(Publisher):
                 s = self.video
                 if s is None:
                     continue
-                meter=SendMeter(self)
+                probe=None
+                if sys.platform=='win32':
+                    from win_media import tcp_snapshot
+                    probe=lambda sock=s:tcp_snapshot(sock)
+                paced=self.tcp_mode if self.tcp_mode!='direct' and remote_peer(s) else False
+                meter=SendMeter(self,probe,paced or 'direct')
                 # The VMX worker owns buf, the sender owns spare. Never queue
                 # a third image and never pass a borrowed sensor buffer to TCP.
                 sender=ThreadPoolExecutor(max_workers=1,thread_name_prefix="OMT-TCP")
@@ -525,7 +597,8 @@ class Camera(Publisher):
                                 pending.result()
                             except OSError:
                                 break
-                        pending=sender.submit(send_frame,s,info,meter,buf,size,pts,begin,encoded,self.sequence)
+                        pending=sender.submit(send_frame,s,info,meter,buf,size,pts,begin,encoded,self.sequence,
+                                              getattr(raw,"ready_at",None),paced)
                         buf,spare=spare,buf
                 finally:
                     if self.video is s:
@@ -553,6 +626,8 @@ class Stream:
         self.deliver = deliver
         self.stopped = threading.Event()
         self.sock = None
+        self.measure = False
+        self.last_timing = None
 
     def stop(self):
         self.stopped.set()
@@ -575,7 +650,11 @@ class Stream:
                 while not self.stopped.is_set():
                     exact(s,head)
                     kind,pts,extra,length=parse_header(head)
+                    if self.measure:
+                        started=time.monotonic()
                     exact(s,data[:length])
+                    if self.measure:
+                        received=time.monotonic()
                     if kind==1:
                         continue
                     tag,w,h,num,den,ratio,flags,color=VIDEO.unpack_from(data)
@@ -597,8 +676,12 @@ class Stream:
                     if self.direct is not None:
                         self.direct.write(C.byref(packet,32),0,pts,num,den,codec,length-32-extra)
                         continue
+                    if self.measure:
+                        decoding=time.monotonic()
                     if not codec.decode(codec.ctx,C.byref(packet,32),length-32-extra,pixels,w*4):
                         raise ValueError('Image VMX invalide')
+                    if self.measure:
+                        self.last_timing=(received-started,time.monotonic()-decoding)
                     self.deliver(pixels,w,h,pts,num,den)
         finally:
             if codec:

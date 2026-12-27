@@ -89,6 +89,7 @@ struct ProtocolChoice:View {
     }
 }
 struct LatencyPicker:View {
+    var adaptive:Bool
     @Binding var p:Patch
     var body:some View {
         Picker("Latence",selection:$p.reserve) {
@@ -96,6 +97,9 @@ struct LatencyPicker:View {
             Text("Live · 1 image").tag(1)
             Text("Synchronisé · 2 images").tag(2)
             Text("Sécurisé · 4 images").tag(4)
+            if adaptive || p.reserve==6 {
+                Text(adaptive ? "Adaptatif · 1 à 6 images" : "Adaptatif · mise à jour requise").tag(6).disabled(!adaptive)
+            }
         }.frame(width:260)
         .help("Réserve à la cadence de la source. Une image dure 33,3 ms à 30 i/s et 16,7 ms à 60 i/s.")
     }
@@ -145,17 +149,20 @@ struct InputRow:View {
             }
             HStack(spacing:24) {
                 Toggle("Plein écran",isOn:$p.full).disabled(active)
-                LatencyPicker(p:$p).disabled(active)
+                LatencyPicker(adaptive:s.snapshot.adaptivePlayout==true,p:$p).disabled(active)
                 if p.proto=="NDI" && s.snapshot.videoOptions==true {
                     Picker("NDI",selection:Binding(get:{p.preview ?? false},set:{p.preview=$0})) {
                         Text("Principal").tag(false)
                         Text("Aperçu").tag(true)
                     }.disabled(active).frame(width:158)
                 } else {
-                Toggle("Horloge OMT",isOn:$p.sync).disabled(active || p.proto=="NDI" || p.reserve==0)
+                Toggle("Horloge OMT",isOn:$p.sync).disabled(active || p.proto=="NDI" || p.reserve==0 || p.reserve==6)
                     .help("Pour les sources Arborescence horodatées et les stations à l’heure.")
                 }
                 Spacer()
+                if active, p.reserve==6, let depth=lane.queueTarget {
+                    Text("Cible \(depth) im.").monospacedDigit().help("Réserve ajustée selon la régularité des arrivées.")
+                }
                 if let ms=lane.queueMs,active {
                     Text("File "+number(ms)+" ms").monospacedDigit()
                         .help("Attente médiane avant rendu sur les 180 dernières demandes. P95 "+number(lane.queueP95)+" ms.")
@@ -301,6 +308,18 @@ struct VideoOptions:View {
                         .foregroundStyle(v.lost>0 ? .orange:.secondary)
                 }.font(.callout).monospacedDigit()
                 .help("Débit vidéo VMX hors réseau. Les pertes CSI sont relevées par numéro de séquence. Sur USB, le déficit est estimé par rapport à la cadence demandée.")
+                if let tcp=v.tcp, p.proto=="OMT" {
+                    HStack(spacing:16) {
+                        Text(["spread":"TCP · 32 Kio","balanced":"TCP · 16 Kio","paced":"TCP · 8 Kio"][v.tcpMode ?? ""] ?? "TCP · direct")
+                        Text("Aller-retour "+number(Double(tcp.rttUs)/1000)+" ms")
+                        if let ratio=tcp.retransmittedPercent {
+                            Text("Retransmis "+String(format:"%.3f",ratio).replacingOccurrences(of:".",with:",")+" %")
+                        }
+                        Text("Expirations "+String(tcp.timeoutEpisodes))
+                            .foregroundStyle(tcp.timeoutEpisodes>0 ? .orange:.secondary)
+                    }.font(.callout).monospacedDigit()
+                    .help("Depuis la connexion du lecteur, "+String(tcp.bytesRetrans)+" octets retransmis et "+String(tcp.fastRetrans)+" déclenchements de retransmission rapide. Une expiration peut entraîner plusieurs tentatives. L’aller-retour TCP exclut le traitement vidéo.")
+                }
             }
         }
     }
@@ -364,6 +383,16 @@ struct CameraRow:View {
                 }.disabled(locked)
                 if s.snapshot.videoOptions==true {
                     VideoOptions(p:$p,locked:locked,stats:s.snapshot.videoStats,profiles:profiles)
+                    if s.snapshot.tcpPacing==true && p.supportsPacing {
+                        Picker("Envoi TCP",selection:$p.tcpMode) {
+                            Text("Automatique").tag(String?.none)
+                            Text("Direct").tag(Optional("direct"))
+                            Text("Espacé · 32 Kio").tag(Optional("spread"))
+                            Text("Espacé · 16 Kio").tag(Optional("balanced"))
+                            Text("Espacé · 8 Kio").tag(Optional("paced"))
+                        }.frame(width:300).disabled(locked)
+                        .help("Répartit les écritures d’une image sur le réseau. Le réglage s’applique à cet envoi OMT et laisse le profil TCP de Windows inchangé.")
+                    }
                 } else if s.connected {
                     Text("Station antérieure à 0.5 · qualité fixe.").font(.caption).foregroundStyle(.secondary)
                 }

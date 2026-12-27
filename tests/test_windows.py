@@ -3,6 +3,21 @@ from unittest.mock import patch
 from windows import win_media
 
 class Windows(unittest.TestCase):
+    def test_tcp_info_v0_layout_and_closed_socket(self):
+        import struct
+        import socket
+        block=bytearray(88)
+        struct.pack_into('<I',block,20,530)
+        struct.pack_into('<Q',block,48,2**34)
+        struct.pack_into('<4I',block,68,1460,1,7,2)
+        info=dict(zip(win_media._TCP_NAMES,win_media._TCP_INFO.unpack(block)))
+        self.assertEqual((info['rttUs'],info['bytesOut'],info['bytesRetrans'],
+                          info['fastRetrans'],info['dupAcksIn'],info['timeoutEpisodes']),
+                         (530,2**34,1460,1,7,2))
+        sock=socket.socket()
+        sock.close()
+        self.assertIsNone(win_media.tcp_snapshot(sock))
+
     def test_video_only_duplicate_and_spaces(self):
         data='''[dshow @ a] "Caméra USB" (video)
 [dshow @ a]   Alternative name "@device_pnp_abcd"

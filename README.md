@@ -39,6 +39,12 @@ Dans **Stations → Flux vidéo → SEND · Capture**, choisir le format d’ent
 
 Les compteurs apparaissent après deux secondes d’envoi. En OMT, le débit est celui des images VMX encodées hors en-têtes. Le rapport compare les octets YUV en entrée aux octets VMX sur la même période. Le compteur réseau de la station englobe tout le trafic émis. Le SDK NDI standard ne donne pas ici la taille des images compressées. En CSI, les numéros de séquence manquants indiquent les pertes en amont de l’émission. En l’absence de numéros, la station estime le déficit à partir de la cadence demandée et du temps écoulé. Ces données repartent de zéro à chaque abonnement et ne mesurent pas les pertes du lecteur. Voir les [mesures UHD sur Pi 4](ESSAIS.md#pi-4--capture-uhd-15-is-en-050).
 
+### Émission OMT sous Windows en UHD à 15 i/s
+
+Sur une station Windows mise à jour, arrêter **SEND**, choisir **OMT**, **3840 × 2160** à **15 i/s** et régler **Envoi TCP**. En **Automatique**, l’envoi réseau HQ répartit les écritures par blocs de 16 Kio. Les qualités SQ et LQ restent en direct. La boucle locale utilise toujours l’envoi direct. Les choix explicites **Direct**, **32 Kio**, **16 Kio** et **8 Kio** permettent de comparer le comportement sur une autre liaison. Les variables de test de la station sont décrites dans le [guide Windows](windows/LISEZ-MOI.txt).
+
+La régie affiche le mode actif, l’aller-retour TCP estimé, la proportion d’octets retransmis et les épisodes d’expiration cumulés depuis la connexion du lecteur. Une retransmission ne signifie pas nécessairement qu’une image manque. L’aller-retour TCP ne mesure pas la latence caméra-écran. Voir les [mesures comparatives](ESSAIS.md#mesures-tcp-sur-la-station-windows).
+
 ## Réserve de réception en OMT et NDI
 
 Dans **Synchronisation** ou sur chaque voie **RECEIVE**, arrêter la voie, choisir la latence puis relancer la réception. Le réglage fait partie des configurations de la régie et des réceptions mémorisées pour le démarrage autonome. La version 0.3.2 ou ultérieure est nécessaire sur chaque station.
@@ -49,6 +55,9 @@ Dans **Synchronisation** ou sur chaque voie **RECEIVE**, arrêter la voie, chois
 | Live | 1 image | 33,33 ms | 16,67 ms |
 | Synchronisé | 2 images | 66,67 ms | 33,33 ms |
 | Sécurisé | 4 images | 133,33 ms | 66,67 ms |
+| Adaptatif | 1 à 6 images | 33 à 200 ms | 17 à 100 ms |
+
+**Adaptatif** apparaît sur les stations qui annoncent cette fonction à la régie. Chaque récepteur augmente sa réserve si les images arrivent par rafales, puis la réduit progressivement quand les arrivées redeviennent régulières. À 15 i/s, la cible varie de 67 à 400 ms. La régie indique la cible en images et l’attente mesurée en millisecondes. Pour garder plusieurs projecteurs calés entre eux, choisir la même réserve fixe de 1, 2 ou 4 images et activer **Horloge OMT** sur les stations synchronisées. Le mode adaptatif utilise l’horloge locale de chaque sortie.
 
 Ces durées correspondent à la réserve visée à la cadence de la source. À zéro, la dernière image prête est proposée au prochain passage du moteur de rendu. La régie affiche sous **File** l’attente médiane mesurée entre la mise en file de l’image décodée et sa demande de rendu, avec le 95ᵉ centile en infobulle. Le calcul porte sur les 180 dernières demandes au maximum. Il exclut les images remplacées avant soumission et le temps de balayage de l’écran.
 

@@ -27,7 +27,8 @@ Le menu de latence est disponible sur chaque réception OMT et NDI.
 Arrêter la voie avant de choisir Ultra Low Latency (0), Live (1),
 Synchronisé (2) ou Sécurisé (4 images), puis relancer la réception.
 À 30 i/s, ces choix visent 0, 33, 67 ou 133 ms de réserve locale.
-Le calage commun nécessite en plus une réserve non nulle, la même
+Le mode Adaptatif ajuste la réserve locale de 1 à 6 images.
+Le calage commun nécessite en plus une réserve fixe non nulle, la même
 sur les voies concernées, et la case Horloge Arborescence en OMT.
 F bascule en plein écran et Échap ferme la sortie sélectionnée.
 Le suivi de l’horloge nécessite des sources Arborescence horodatées et
@@ -71,6 +72,23 @@ Commencer à 1920 × 1080, 30 i/s. La caméra s’active à la première connexi
 L’émission OMT utilise le port TCP 6510. Autoriser la station uniquement
 sur le réseau privé de régie. Pour NDI, installer séparément le runtime
 NDI x64. La variable ARBO_NDI_LIBRARY accepte le chemin complet de sa DLL.
+
+Réglage TCP pour l’émission OMT à 3840 × 2160 et 15 i/s
+
+Arrêter SEND avant de choisir Envoi TCP dans la régie Mac. Direct transmet
+les données dès la fin de la compression. Les autres choix répartissent
+les écritures dans le temps par blocs de 32, 16 ou 8 Kio. Les tailles
+indiquées concernent les appels d’écriture et non les paquets Ethernet.
+Le lecteur local conserve l’envoi direct. Les réglages TCP du système
+et le transport NDI restent indépendants de ce menu.
+Automatique utilise 16 Kio en HQ et l’envoi direct en SQ ou LQ.
+Si ARBO_OMT_PACING vaut 0 ou 1 dans l’environnement de la station,
+Automatique choisit respectivement Direct ou 8 Kio.
+
+Une fois le lecteur connecté, la régie indique l’aller-retour TCP estimé,
+le rapport entre octets retransmis et octets envoyés, et le nombre
+d’épisodes d’expiration. Les compteurs repartent de zéro à chaque connexion.
+Une mesure absente signifie que Windows n’a pas fourni les compteurs.
 
 La commande à distance est facultative. Activer le serveur OpenSSH Windows
 pour le compte qui utilise le bureau. La station ouverte annonce sa présence

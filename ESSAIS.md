@@ -533,3 +533,134 @@ Le PC assure la capture et l’émission. Le Mac reçoit directement les flux su
 Les trois passages ont fourni des images de 3840 × 2160 avec une cadence déclarée de 15/1. Une consultation des règles Windows a eu lieu pendant le premier passage NDI. La seconde mesure NDI a été réalisée sans cette opération. L’écart entre les deux résultats ne suffit pas à en attribuer la cause à cette consultation.
 
 À 15 i/s, une image est attendue toutes les 66,7 ms. En OMT HQ, la cadence moyenne atteint la cible et 95 % des intervalles mesurés sont inférieurs ou égaux à 94,73 ms. Le plus grand intervalle atteint toutefois 456,81 ms, contre 258,34 ms au maximum sur les deux passages NDI. Aucun des essais ne garantit une projection sans saccades. Les écarts PTS indiquent des irrégularités dans les horodatages reçus. Ils ne permettent pas de compter les paquets perdus ni de localiser la cause des irrégularités.
+
+## Régularité de la réception UHD à 15 i/s
+
+Essais des 27 et 28 décembre 2026 avec la même webcam **HD Camera** en MJPEG et Quick Sync, le Celeron N5095 et le Mac en Ethernet Gigabit. Les mesures portent sur le flux principal NDI et sur les images VMX1 en OMT. Chaque série exclut les trois premières secondes après réception de la première image.
+
+### Localiser une interruption
+
+Sur le PC, le champ `videoStats.timingMs` donne pour chaque étape la moyenne, le 95ᵉ percentile et le maximum en millisecondes sur la dernière fenêtre d’environ deux secondes. Les trois nombres se lisent dans cet ordre. Les relevés Windows UHD utilisent l’horloge monotone locale.
+
+| Champ | Mesure |
+| --- | --- |
+| `captureInterval` | Intervalle entre deux images brutes complètes en sortie de FFmpeg. Il inclut les effets des attentes en aval. |
+| `captureWait` | Temps entre la disponibilité de l’image brute et le début du traitement de cette image. |
+| `encode` | Durée de compression par VMX, en OMT. |
+| `writeWait` | Temps entre la fin de la compression et le début de l’écriture de l’image, y compris l’attente de l’envoi précédent. |
+| `write` | Durée de l’écriture de l’en-tête et de l’image dans la socket TCP. |
+| `ndiCall` | Durée de l’appel au SDK NDI sur le PC. Le SDK ne sépare pas ici la compression et l’envoi. |
+
+Sur le Mac, ajouter `--details` aux commandes de réception ci-dessus. Pour OMT, `payloadReadMs` mesure la lecture du corps de l’image après l’en-tête et `vmxDecodeMs` le décodage VMX en mémoire. Le délai de lecture dépend aussi de la disponibilité des données au départ. Les phases peuvent se chevaucher et les machines utilisent des horloges distinctes. Additionner les moyennes ne donnerait pas la latence caméra-écran.
+
+### Essais de transport
+
+En OMT HQ, le corps d’une image a parfois demandé plus de 300 ms de lecture alors que sa décompression prenait moins de 20 ms. Le compteur TCP des octets reçus dans le désordre sur le Mac augmentait pendant ces épisodes. Ces observations situent des interruptions sur le trajet TCP et montrent que le blocage de l’écriture peut retarder l’image suivante. Elles ne permettent pas d’identifier un câble, un adaptateur, un commutateur ou un pilote défaillant.
+
+| Configuration | Durée (s) | Images décodées | i/s | Intervalle P95 (ms) | Maximum (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| OMT HQ initial | 35,353 | 532 | 15,020 | 132,95 | 463,69 |
+| OMT HQ, accusés TCP plus fréquents | 35,519 | 501 | 14,077 | 316,15 | 349,61 |
+| OMT HQ, tampon à 64 Kio | 35,512 | 513 | 14,418 | 347,66 | 669,40 |
+| OMT HQ, tampon à 2 Mio | 35,532 | 537 | 15,085 | 312,85 | 375,56 |
+| OMT SQ sans changement TCP | 35,533 | 531 | 14,916 | 351,55 | 431,79 |
+| OMT HQ, envoi espacé par blocs de 32 Kio | 60,442 | 903 | 14,923 | 327,17 | 483,66 |
+| OMT HQ, envoi espacé par blocs de 8 Kio | 35,669 | 536 | 14,999 | 87,93 | 373,41 |
+| OMT HQ, blocs de 8 Kio, contrôle long | 75,735 | 1 137 | 15,000 | 90,66 | 626,03 |
+| OMT HQ, version retenue sans espacement | 60,320 | 909 | 15,053 | 93,05 | 464,20 |
+| NDI principal | 60,147 | 898 | 14,913 | 113,60 | 231,49 |
+
+Le réglage de la socket du Mac reste inchangé. Les essais successifs ne contrôlent pas la charge du réseau. L’espacement des écritures de 8 Kio est expérimental et désactivé par défaut. Pour le tester, définir `ARBO_OMT_PACING=1` dans l’environnement de la station Windows avant son lancement. Il concerne les envois OMT 3840 × 2160 à 15 i/s vers une autre machine. Le résultat sur 75 s montre qu’un meilleur P95 peut coexister avec une interruption plus longue. Sur ce passage, le plus grand intervalle atteint 626 ms, avec environ 616 ms de lecture et 10 ms de décodage sur l’image qui suit la pause.
+
+Sur le dernier passage OMT de 60 s, le PC a consacré en moyenne 14,72 ms à la compression VMX et 46,18 ms à l’écriture TCP, qui a atteint 440,38 ms. Les intervalles entre sorties FFmpeg atteignent 409,94 ms sous cette charge. Le Mac a décodé les images en 9,98 ms en moyenne, délai entre réception du corps complet et remise des pixels à la sonde. Sur le passage NDI, l’intervalle moyen en sortie de FFmpeg est de 66,47 ms et l’appel SDK a pris 14,48 ms en moyenne. Les moyennes côté PC sont les moyennes non pondérées de 30 fenêtres distinctes en OMT et de 31 en NDI.
+
+Sur le PC, le profil TCP de la connexion vidéo indiquait `MinRto = 300`. Cette valeur en millisecondes du [délai minimal de retransmission TCP de Windows](https://learn.microsoft.com/en-us/powershell/module/nettcpip/set-nettcpsetting#-minrtoms) concorde avec de nombreuses lectures bloquées environ 300 ms. La correspondance ne prouve pas une retransmission pour chaque interruption. Pour cette première série, aucun paramètre réseau global n’a été modifié.
+
+### Réserve de lecture
+
+Le lecteur à horloge locale recalait toute la file dès qu’une image s’écartait d’une demi-période du calendrier. Il utilise maintenant la réserve sélectionnée avant de déplacer les échéances. Une image hors délai peut partir immédiatement. L’avance reste plafonnée à une demi-période en plus de la réserve. Le lecteur repart sur une nouvelle origine après une interruption supérieure à une seconde plus une période ou après un changement de cadence. Le mode sans réserve et le calage sur horloge OMT restent inchangés.
+
+Le tableau donne le nombre d’intervalles **programmés** supérieurs à 100 ms lors de la relecture des mêmes arrivées par les deux versions du planificateur. Les colonnes correspondent aux deux derniers passages de 60 s ci-dessus. La simulation utilise les horodatages du décodage, sans écran ni limite de mémoire vidéo. Elle ne mesure pas les images effectivement présentées.
+
+| Réserve à 15 i/s | OMT avant | OMT après | NDI avant | NDI après |
+| --- | ---: | ---: | ---: | ---: |
+| 0 image, immédiat | 38 | 38 | 100 | 100 |
+| 1 image, 67 ms | 38 | 35 | 102 | 4 |
+| 2 images, 133 ms | 38 | 35 | 102 | 2 |
+| 4 images, 267 ms | 38 | 9 | 102 | 1 |
+
+En simulation seulement, huit images de réserve (533 ms) abaissent le compteur à zéro sur le dernier passage OMT de 60 s. Sur le passage de 75 s avec espacement des envois, sept intervalles dépassent encore 100 ms avec cette même réserve. La réserve fixe de huit images reste expérimentale. Les valeurs de réserve sont nominales et ne représentent pas la latence complète.
+
+Un dernier contrôle de la commande `--details` sur les deux flux donne 220 images en 15,043 s en OMT (14,558 i/s) et 217 en 15,001 s en NDI (14,399 i/s). Ces fenêtres courtes confirment la variabilité de la cadence. Elles ne sont pas agrégées avec les mesures d’une minute.
+
+### Réserve adaptative et profil TCP
+
+Dans `simulatedPlayout`, la clé `6` correspond au mode adaptatif. En répétant les deux traces de 60 s, on obtient cinq intervalles supérieurs à 100 ms en OMT et zéro en NDI. Par rapport à la réserve de quatre images, l’attente moyenne simulée passe de 184 à 284 ms en OMT et de 163 à 122 ms en NDI. En boucle locale sur Windows, avec la webcam USB et le rendu Direct3D 11 en fenêtre, la station a soumis 227 images NDI en 15,136 s et 230 images OMT en 15,175 s, sans image écartée sur ces deux fenêtres.
+
+Windows 10 Pro a refusé la sélection du profil Datacenter par port puis comme profil global. Le profil Internet a été vérifié sur la connexion OMT initiale et reste le profil global après les essais. Aucun résultat n’est attribuable à Datacenter.
+
+### Après redémarrage du hub et du Mac le 28 décembre 2026
+
+Sur le Mac, le même adaptateur Ethernet est passé de 480 Mbit/s à 5 Gbit/s côté USB et de 1 à 2,5 Gbit/s côté Ethernet. La vitesse de liaison du Mac ne mesure pas le débit du trajet complet. La webcam, le décodage MJPEG Quick Sync sur le PC et les paramètres OMT HQ sont restés identiques. Les trois premières secondes sont exclues. Les intervalles séparent deux images décodées sur le Mac.
+
+| OMT HQ | Durée (s) | Images | i/s | P95 (ms) | Maximum (ms) | Intervalles > 100 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Avant | 48,553 | 733 | 15,076 | 312,27 | 467,64 | 39 |
+| Après | 48,609 | 730 | 14,997 | 83,00 | 177,55 | 5 |
+
+Sur les fenêtres de télémétrie relevées côté PC, le maximum d’écriture TCP passe de 450,24 à 2,88 ms. Côté Mac, la lecture du corps d’une image passe de 450,39 à 15,50 ms au maximum. Sur le plus long intervalle restant (177,55 ms), les horodatages à la source sont déjà espacés de 168 ms. Ces mesures orientent la suite vers la capture sur le PC. Les redémarrages et les deux changements de vitesse simultanés empêchent d’isoler l’effet du seul hub.
+
+Après redémarrage, le flux principal NDI fournit 731 images en 48,680 s, soit 14,996 i/s. Le 95ᵉ percentile des intervalles atteint 86,07 ms et le maximum 115,05 ms. Sept intervalles dépassent 100 ms. Les compteurs d’erreurs et de rejets de l’interface Ethernet du Mac sont restés à zéro pendant les deux essais.
+
+En rejouant les deux traces après redémarrage, une réserve fixe de deux images donne zéro intervalle supérieur à 100 ms pour les deux protocoles. L’attente moyenne simulée atteint 132,58 ms en OMT et 131,59 ms en NDI. Avec une seule image de réserve, un intervalle OMT dépasse le seuil (111,66 ms), aucun en NDI. Ces valeurs concernent la planification du rendu, sans mesure optique de l’écran.
+
+### Piste ouverte · temporisation de retransmission TCP de Windows
+
+Sur ces deux traces OMT, `tests/ndi_receive.py --protocol omt --details` permet de rapprocher les intervalles de réception, le temps de lecture du corps de l’image et les écarts entre horodatages à la source. Le bloc `omtStalls` utilise un seuil fixe de 100 ms pour comparer les essais UHD 15 i/s. Les deux dernières colonnes peuvent se recouper. En cas d’horodatage absent ou discontinu dans le sens décroissant, la dernière mesure vaut `null`.
+
+| Trace | Lectures de 300 ms inclus à 320 ms exclus | Intervalles > 100 ms | Dont lecture > 100 ms | Dont écart des horodatages > 100 ms |
+| --- | ---: | ---: | ---: | ---: |
+| Avant | 37 sur 733 | 39 | 38 | 1 |
+| Après | 0 sur 730 | 5 | 0 | 5 |
+
+La concentration autour de 300 ms est compatible avec la valeur minimale de retransmission observée pour Internet. Le temps de lecture sur le Mac ne suffit pas à compter les retransmissions du PC. En cas de récidive, relever le profil effectivement appliqué pendant le flux OMT sur le port de la station. Exemple PowerShell en lecture seule pour le port 6510.
+
+```powershell
+Get-NetTCPConnection -LocalPort 6510 -State Established | ForEach-Object {
+    $connection = $_
+    $connection | Select-Object LocalPort, RemoteAddress, OwningProcess, AppliedSetting
+    if ($connection.AppliedSetting) {
+        Get-NetTCPSetting -SettingName $connection.AppliedSetting |
+            Select-Object SettingName, MinRto, DelayedAckTimeout, CongestionProvider
+    }
+}
+```
+
+Le contrôle côté émetteur relève sur la même socket OMT les variations de `TimeoutEpisodes`, `BytesRetrans` et `FastRetrans` avec [SIO_TCP_INFO](https://learn.microsoft.com/en-us/windows/win32/api/mstcpip/ns-mstcpip-tcp_info_v0). Les relevés ci-dessous conservent le même port, le même profil vidéo et la même liaison USB. Une comparaison de profils exige deux valeurs distinctes de `AppliedSetting` observées en cours de transmission. Sur Windows 10, [Set-NetTCPSetting](https://learn.microsoft.com/en-us/powershell/module/nettcpip/set-nettcpsetting) classe notamment `MinRtoMs` et `DelayedAckTimeoutMs` en lecture seule.
+
+### Mesures TCP sur la station Windows
+
+Le 28 décembre 2026, webcam USB HD Camera sur PC Intel, MJPEG Quick Sync, OMT HQ 3840 × 2160 à 15 i/s, quatre threads VMX. Ethernet à 1 Gbit/s côté PC et 2,5 Gbit/s côté Mac, USB à 5 Gbit/s côté Mac. Un seul abonnement vidéo. Essais successifs sur un réseau en exploitation. Les débits et les temps rapportés concernent ce matériel.
+
+Le profil de la connexion vidéo est resté **Internet**. Windows 10 Pro a refusé la sélection globale de **Custom** et la réduction du minimum de retransmission à 80 ms. Le profil Datacenter avait déjà été refusé. Deux variantes globales ont été appliquées séparément et vérifiées, le rythme Windows `always` et CTCP. Retour à CUBIC et au rythme `off` entre les essais. Les trois tailles indiquent la quantité de données par écriture de l’application.
+
+La sonde Mac exclut les trois premières secondes. La lecture moyenne porte sur le corps de l’image OMT. Les deux dernières colonnes proviennent du dernier relevé de la socket Windows, échantillonnée toutes les deux secondes environ. Elles incluent le démarrage et peuvent exclure la fin du passage. Le pourcentage correspond à `100 × BytesRetrans / BytesOut`. Les compteurs de retransmission du PC ne mesurent pas les pertes d’images.
+
+| Émission | Durée Mac (s) | Images | i/s | Lecture moy. (ms) | Intervalle max. (ms) | Octets retransmis (%) | Expirations |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Direct, CUBIC | 36,857 | 554 | 15,004 | 14,11 | 376,34 | 0,206 | 2 |
+| Direct, CUBIC et rythme Windows permanent pendant le test | 36,219 | 544 | 14,992 | 13,45 | 383,26 | 0,206 | 2 |
+| Direct, CTCP | 36,509 | 548 | 14,983 | 14,98 | 360,93 | 0,177 | 1 |
+| 32 Kio, CUBIC | 36,318 | 546 | 15,006 | 22,70 | 196,35 | 0,040 | 0 |
+| 8 Kio, CUBIC | 36,511 | 548 | 14,982 | 50,37 | 147,76 | 0 | 0 |
+| 16 Kio, CUBIC | 65,734 | 987 | 15,000 | 25,29 | 165,24 | 0 | 0 |
+| Direct, CUBIC, contrôle | 36,422 | 547 | 14,991 | 13,53 | 374,92 | 0,227 | 1 |
+| 16 Kio, CUBIC, contrôle | 45,598 | 685 | 15,001 | 25,18 | 172,07 | 0,00016 | 0 |
+
+Sur le premier passage direct, le compteur Windows passe de zéro à deux épisodes d’expiration dans la fenêtre où le Mac relève deux attentes proches de 300 ms pendant la lecture. Au contrôle en direct, une nouvelle expiration coïncide avec le retour d’une attente de 300,79 ms. La télémétrie confirme un problème de retransmission même après le redémarrage du hub, sans identifier le composant à l’origine du phénomène.
+
+**Choix retenu** — Dans SEND, Automatique utilise des écritures de 16 Kio en UHD 15 i/s OMT HQ sur le réseau depuis Windows. Le premier relevé donne zéro octet retransmis sur 1 349 021 399, le second 1 460 octets sur 935 857 148, avec une retransmission rapide et aucune expiration. La lecture prend environ 11 à 12 ms de plus qu’en direct. Les réglages globaux du PC sont revenus à Internet, CUBIC, rythme désactivé, temporisation minimale de retransmission de 300 ms et délai d’accusé de réception de 40 ms.
+
+Les deux traces à 16 Kio comportent encore 19 et 16 intervalles supérieurs à 100 ms. Aucun ne correspond à une lecture du corps de l’image supérieure à 100 ms. Dans chaque passage, dix coïncident avec un écart de plus de 100 ms entre horodatages à la source. À la relecture simulée avec une seule image de réserve, aucun intervalle planifié ne dépasse 100 ms. L’attente moyenne simulée atteint respectivement 70,55 et 68,40 ms. Il reste à vérifier le rendu sur écran et la tenue sur une longue durée.
+
+Contrôle distinct en NDI principal après mise à jour de la station Windows, avec la même webcam et Quick Sync. Le Mac a décodé 382 images en 25,394 s (15,003 i/s). L’intervalle P95 atteint 92,00 ms et le maximum 212,60 ms. Les compteurs de la socket OMT et l’espacement des écritures OMT ne s’appliquent pas au SDK NDI.

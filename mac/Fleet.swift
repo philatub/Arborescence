@@ -41,6 +41,7 @@ struct CameraCaps: Decodable, Equatable {
 }
 
 struct WireRoute: Decodable {
+    var tcpMode:String?
     var address, display, camera, ip: String?
     var full, sync: Bool?
     var height, width, latency: Int?
@@ -58,8 +59,17 @@ struct LaneState: Decodable {
     var route: WireRoute?
     var frames, dropped: Int?
     var queueMs,queueP95:Double?
+    var queueTarget:Int?
+}
+struct TCPStats: Decodable {
+    let bytesOut, bytesRetrans, timeoutEpisodes, fastRetrans, rttUs:Int
+    var retransmittedPercent:Double? {
+        bytesOut>0 ? 100*Double(bytesRetrans)/Double(bytesOut) : nil
+    }
 }
 struct VideoStats: Decodable {
+    let tcp:TCPStats?
+    let tcpMode:String?
     let fps,lossPct,sendMs:Double
     let frames,lost:Int
     let estimated:Bool
@@ -69,7 +79,9 @@ struct VideoStats: Decodable {
     let quality:String?
 }
 struct Snapshot: Decodable {
+    var tcpPacing:Bool?
     var videoOptions:Bool?
+    var adaptivePlayout:Bool?
     var videoStats:VideoStats?
     var health="", error=""
     var sources=[String:String](), cameras=[String:String]()
@@ -93,15 +105,17 @@ struct Patch: Codable, Equatable {
     var latency:Int?
     var reserve:Int {
         get {
-            if let n=latency, [0,1,2,4].contains(n) { return n }
+            if let n=latency, [0,1,2,4,6].contains(n) { return n }
             return sync && proto=="OMT" ? 4 : 0
         }
         set {
             latency=newValue
-            if newValue==0 {sync=false}
+            if newValue==0 || newValue==6 {sync=false}
         }
     }
     var height=1080, fps=30.0
+    var tcpMode:String?
+    var supportsPacing:Bool { proto=="OMT" && captureWidth==3840 && height==2160 && fps==15 }
     var width:Int?
     var format:String?
     var settings:[String:Double]?
@@ -148,6 +162,7 @@ struct Patch: Codable, Equatable {
         height=r.height ?? 1080; fps=r.fps ?? 30
         width=r.width;format=r.format;settings=r.settings
         quality=r.quality;sampling=r.sampling;threads=r.threads;preview=r.preview
+        if supportsPacing {tcpMode=r.tcpMode}
     }
     func command(_ i:Int) -> [String:Any] {
         if i==2 {
@@ -158,11 +173,12 @@ struct Patch: Codable, Equatable {
             if proto=="OMT" {
                 if let quality {packet["quality"]=quality}
                 if let threads {packet["threads"]=threads}
+                if supportsPacing, let tcpMode {packet["tcpMode"]=tcpMode}
             }
             return packet
         }
         var packet:[String:Any]=["op":"receive","lane":i+1,"protocol":proto,"address":address,
-                "display":display,"full":full,"latency":reserve,"sync":proto=="OMT" && sync && reserve>0]
+                "display":display,"full":full,"latency":reserve,"sync":proto=="OMT" && sync && reserve>0 && reserve != 6]
         if proto=="NDI",let preview {packet["preview"]=preview}
         return packet
     }
@@ -465,6 +481,7 @@ final class Station:ObservableObject, Identifiable {
     func canStart(_ i:Int)->Bool {
         let p=entry.patches[i]
         guard connected,!snapshot.lanes[i].active,!updating,p.proto=="OMT" || snapshot.ndiReady else{return false}
+        if i<2 && p.reserve==6 && snapshot.adaptivePlayout != true {return false}
         if snapshot.videoOptions != true && (p.preview==true || p.sample=="422" ||
             (p.proto=="OMT" && ((p.quality ?? "SQ") != "SQ" || (p.threads ?? 0) != 0))) { return false }
         if i==2 {

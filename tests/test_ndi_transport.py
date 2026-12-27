@@ -56,6 +56,36 @@ class Transport(unittest.TestCase):
 
 
 class Reception(unittest.TestCase):
+    def test_omt_stalls_match_current_frame_and_exclude_missing_pts(self):
+        from ndi_receive import omt_stalls
+        samples=[(0,1),(.1,1_000_001),(.5,1_600_001),(.7,3_600_001)]
+        reads=[.300,.320,.310,.010]
+        self.assertEqual(omt_stalls(samples,reads),dict(payloadReads300To320Ms=2,
+            arrivalGapsOver100Ms=2,withPayloadReadOver100Ms=1,withPtsGapOver100Ms=1))
+        samples[1]=(.1,0)
+        self.assertIsNone(omt_stalls(samples,reads)['withPtsGapOver100Ms'])
+        with self.assertRaises(ValueError):
+            omt_stalls(samples,reads[1:])
+
+    def test_details_separate_observed_and_simulated_times(self):
+        import ndi_receive as probe
+        with patch.object(probe, 'OmtStream') as receiver, patch.object(probe, 'time') as clock:
+            clock.monotonic.side_effect=[0,3,3.8,4]
+            def emit():
+                deliver=receiver.call_args.args[1]
+                for i in range(4):
+                    receiver.return_value.last_timing=(.02,.01)
+                    deliver(None,3840,2160,1+i*5000000,2,1)
+            receiver.return_value.run.side_effect=emit
+            result=probe.measure('source',1,protocol='omt',details=True)
+            self.assertEqual(result['payloadReadMs']['mean'],20)
+            self.assertEqual(result['vmxDecodeMs']['maximum'],10)
+            self.assertEqual(result['arrivalMaxMs'],800)
+            self.assertEqual(result['omtStalls']['arrivalGapsOver100Ms'],2)
+            self.assertEqual(result['omtStalls']['withPayloadReadOver100Ms'],0)
+            for depth in (1,2,4):
+                self.assertEqual(result['simulatedPlayout'][depth]['intervalMs']['maximum'],500)
+
     def test_receivers_use_the_same_clock(self):
         import ndi_receive as probe
         for protocol, name in [('ndi','Stream'), ('omt','OmtStream')]:

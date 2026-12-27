@@ -129,8 +129,8 @@ struct SourceLine:View {
 struct SyncPage:View {
     @EnvironmentObject var f:Fleet
     var body:some View {
-        Header(title:"Synchronisation",subtitle:"Réserve OMT et NDI · 0, 33, 67 ou 133 ms à 30 i/s"){EmptyView()}
-        Text("La réserve est locale. Pour caler les sorties sur une horloge commune, choisir la même réserve non nulle et activer Horloge OMT sur les sources Arborescence horodatées. Arrêter la voie avant de modifier son réglage.").foregroundStyle(.secondary)
+        Header(title:"Synchronisation",subtitle:"Réserve OMT et NDI · fixe ou adaptative"){EmptyView()}
+        Text("En mode adaptatif, chaque sortie ajuste sa réserve de 1 à 6 images. Pour caler plusieurs sorties sur une source Arborescence horodatée, choisir la même réserve fixe de 1, 2 ou 4 images et activer Horloge OMT. Arrêter la voie avant de modifier son réglage.").foregroundStyle(.secondary)
         ForEach(f.stations){s in SyncStation(s:s)}
     }
 }
@@ -144,8 +144,8 @@ struct SyncStation:View {
                 HStack{
                     Text(p.display.isEmpty ? "Voie \(i+1)":p.display).frame(width:106,alignment:.leading)
                     Text(p.proto).foregroundStyle(.secondary)
-                    LatencyPicker(p:$s.entry.patches[i]).disabled(l.active && s.connected)
-                    Toggle("Horloge OMT",isOn:$s.entry.patches[i].sync).disabled(p.proto != "OMT" || p.reserve==0 || (l.active && s.connected))
+                    LatencyPicker(adaptive:s.snapshot.adaptivePlayout==true,p:$s.entry.patches[i]).disabled(l.active && s.connected)
+                    Toggle("Horloge OMT",isOn:$s.entry.patches[i].sync).disabled(p.proto != "OMT" || p.reserve==0 || p.reserve==6 || (l.active && s.connected))
                     Spacer()
                     if s.connected && l.active {
                         Text("\(l.frames ?? 0) présentées · \(l.dropped ?? 0) écartées").font(.callout)

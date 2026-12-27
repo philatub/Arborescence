@@ -120,22 +120,28 @@ def parse_header(buf):
     return kind, pts, extra, length
 
 # Wire values are frame counts, independent of the order of the UI labels.
-LATENCIES = (0, 1, 2, 4)
+# The automatic mode transmits its capacity, never its current target.
+AUTO_CAP = 6
+LATENCIES = (0, 1, 2, 4, AUTO_CAP)
 LATENCY_LABELS = ('Ultra Low Latency · 0 image', 'Live · 1 image',
-                  'Synchronisé · 2 images', 'Sécurisé · 4 images')
+                  'Synchronisé · 2 images', 'Sécurisé · 4 images', 'Adaptatif · 1 à 6 images')
 
 def latency_frames(route):
     # Prior to 0.3.2 the only buffered mode was the OMT clock checkbox.
     frames = route.get('latency', 4 if route.get('sync') and route.get('protocol','OMT')=='OMT' else 0)
     if type(frames) is not int or frames not in LATENCIES:
-        raise ValueError('Réserve attendue · 0, 1, 2 ou 4 images')
+        raise ValueError('Réserve attendue · 0, 1, 2, 4 images ou Adaptatif')
     return frames
 
 class Playout:
     """One producer per lane. Only an explicit OMT clock uses wall time."""
     def __init__(self, frames, clocked=False):
         self.frames = latency_frames({'latency':frames})
+        self.adaptive = frames==AUTO_CAP
+        if clocked and self.adaptive:
+            raise ValueError('Le mode adaptatif utilise une horloge locale')
         self.clocked = clocked and frames>0
+        self.target_frames = 1 if self.adaptive else frames
         self.rate = None
         self.waits = deque(maxlen=180)
 
@@ -146,12 +152,31 @@ class Playout:
         if not self.waits:
             return {}
         samples = sorted(self.waits)
-        return dict(queueSamples=len(samples),queueMs=round(median(samples)/1e6,2),
+        return dict(queueSamples=len(samples),queueTarget=self.target_frames,queueMs=round(median(samples)/1e6,2),
                     queueP95=round(samples[(len(samples)*95-1)//100]/1e6,2))
 
 
     def now(self):
         return time.time_ns() if self.clocked else time.monotonic_ns()
+
+    def adaptive_delay(self, now, step):
+        # Peak-to-peak timing variation over roughly two seconds. Include
+        # isolated late frames. A good run releases one frame every 3 s.
+        offset = now-self.seq*step
+        self.offsets.append(offset)
+        spread = max(self.offsets)-min(self.offsets)
+        demand = min(AUTO_CAP, 1+(spread+step//2)//step)
+        if demand >= self.target_frames:
+            self.target_frames = demand
+            self.release_at = now+3_000_000_000
+        elif now >= self.release_at:
+            self.target_frames -= 1
+            self.release_at = now+3_000_000_000
+        # Move deadlines gradually. Never insert an extra whole frame or
+        # skip a deadline solely because the target changed.
+        delta = self.target_frames*step-self.delay
+        self.delay += min(step//10,max(-step//32,delta))
+        return self.delay
 
     def due(self, pts, num, den):
         if not self.frames:
@@ -164,21 +189,41 @@ class Playout:
             if den!=1 or num not in RATES or stamp(pos,num)!=pts or abs(now-100*pts)>10**9:
                 raise ValueError('Horloge incompatible. Désactiver le suivi ou recaler la station.')
             return deadline(pos+self.frames,num)
-        # Keep a rational timeline across small arrival jitter. Re-anchor after
-        # a gap, a burst or a format change instead of building up old frames.
+        # Keep a rational timeline. A late frame can spend its reserve without
+        # moving the queue. After a stall, resume on the first available frame.
+        # Only restart the entire reserve after a full second of silence beyond
+        # the nominal frame period, or when the format changes.
         period = den*10**9
-        if self.rate!=(num,den) or abs((now-self.origin)*num-self.seq*period)*2>period:
+        if (self.rate!=(num,den) or
+                now-self.last_arrival > 10**9+period//num):
             self.rate = (num,den)
             self.origin = now
             self.seq = 0
             self.origins = deque(maxlen=31)
+            if self.adaptive:
+                self.target_frames = 1
+                self.delay = period//num
+                self.offsets = deque(maxlen=max(4, (2*num+den-1)//den))
+                self.release_at = now+3_000_000_000
+        self.last_arrival = now
         # Discard startup bias and track slow sender/receiver clock drift.
         # Limit the slew to 0.25 ms per frame, even after a noisy arrival.
         self.origins.append(now-self.seq*period//num)
         if len(self.origins)==self.origins.maxlen:
             delta = median(self.origins)-self.origin
             self.origin += max(-250_000,min(250_000,delta))
-        target = self.origin + (self.seq+self.frames)*period//num
+        if self.adaptive:
+            target = self.origin+self.seq*period//num+self.adaptive_delay(now,period//num)
+        else:
+            target = self.origin + (self.seq+self.frames)*period//num
+        # Only shift the clock by the part of a burst that does not fit.
+        # Clamping to a moving upper bound also keeps deadlines ordered.
+        latest = now + (2*self.frames+1)*period//(2*num)
+        bounded = min(latest, max(now, target))
+        if bounded != target:
+            self.origin += bounded-target
+            self.origins.clear()
+            target = bounded
         self.seq += 1
         return target
 

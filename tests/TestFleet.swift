@@ -1,6 +1,18 @@
 import Foundation
 @main struct TestFleet {
     static func main() throws {
+        let tcp=try JSONDecoder().decode(TCPStats.self,from:Data(#"{"bytesOut":5000000000,"bytesRetrans":5000000,"timeoutEpisodes":1,"fastRetrans":2,"rttUs":100}"#.utf8))
+        precondition(tcp.retransmittedPercent==0.1)
+        var paced=Patch()
+        paced.height=2160; paced.fps=15; paced.tcpMode="balanced"
+        let payload=try JSONSerialization.data(withJSONObject:paced.command(2))
+        var replay=Patch()
+        replay.apply(try JSONDecoder().decode(WireRoute.self,from:payload))
+        precondition(replay.tcpMode=="balanced")
+        paced.proto="NDI"
+        precondition(paced.command(2)["tcpMode"]==nil)
+        paced.proto="OMT"; paced.fps=30
+        precondition(paced.command(2)["tcpMode"]==nil)
         let caps=CameraCaps(modes:[
             CaptureMode(width:1920,height:1080,format:"mjpeg",rates:[29.97,30,60]),
             CaptureMode(width:1920,height:1080,format:"yuyv422",rates:[5])
@@ -85,12 +97,12 @@ import Foundation
         let legacy=try JSONDecoder().decode(Patch.self,from:JSONEncoder().encode(old))
         precondition(legacy.reserve==4)
         for proto in ["OMT","NDI"] {
-            for n in [0,1,2,4] {
+            for n in [0,1,2,4,6] {
                 var route=legacy
                 route.proto=proto;route.reserve=n
                 let command=route.command(0)
                 precondition(command["latency"] as? Int == n)
-                precondition(command["sync"] as? Bool == (proto=="OMT" && n>0))
+                precondition(command["sync"] as? Bool == (proto=="OMT" && n>0 && n != 6))
                 let wire=try JSONDecoder().decode(WireRoute.self,from:JSONSerialization.data(withJSONObject:command))
                 var restored=Patch()
                 restored.apply(wire)
@@ -111,6 +123,14 @@ import Foundation
                 s.entry.patches[n].address="192.0.2.10:\(6500+(i-1)*2+n+1)"
                 s.entry.patches[n].display=s.snapshot.screens[n]
                 precondition(s.canStart(n))
+                let fixed=s.entry.patches[n]
+                s.entry.patches[n].sync=true
+                s.entry.patches[n].reserve=6
+                precondition(!s.entry.patches[n].sync && !s.canStart(n))
+                s.snapshot.adaptivePlayout=true
+                precondition(s.canStart(n))
+                s.snapshot.adaptivePlayout=nil
+                s.entry.patches[n]=fixed
             }
         }
         f.stations[3].entry.windows=true

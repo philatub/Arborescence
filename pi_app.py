@@ -15,7 +15,7 @@ import time
 from collections import deque
 from PyQt5 import QtCore as Q, QtGui as G, QtWidgets as W
 from common import omt_target, OMT_PROFILES, sampling_options
-from common import ROOT, FORMATS, RATES, validate_controls, LATENCIES, LATENCY_LABELS, latency_frames, Playout
+from common import ROOT, FORMATS, RATES, validate_controls, AUTO_CAP, LATENCIES, LATENCY_LABELS, latency_frames, Playout
 from pi_media import Camera, Stream, cameras, interfaces, endpoint, inspect_camera
 
 STYLE = """
@@ -205,11 +205,13 @@ class Lane(W.QGroupBox):
         self.frames = self.dropped = 0
 
     def latency_changed(self):
-        if self.latency.currentIndex()==0:
+        if LATENCIES[self.latency.currentIndex()] in (0,AUTO_CAP):
             self.sync.setChecked(False)
 
+        self.sync.setEnabled(not self.protocol.currentIndex() and LATENCIES[self.latency.currentIndex()]!=AUTO_CAP)
+
     def sync_changed(self,on):
-        if on and self.latency.currentIndex()==0:
+        if on and LATENCIES[self.latency.currentIndex()] in (0,AUTO_CAP):
             self.latency.setCurrentIndex(LATENCIES.index(4))
 
     def protocol_changed(self):
@@ -217,7 +219,7 @@ class Lane(W.QGroupBox):
         if self.n:
             self.preview.setVisible(ndi)
             self.sync.setVisible(not ndi)
-            self.sync.setEnabled(not ndi)
+            self.sync.setEnabled(not ndi and LATENCIES[self.latency.currentIndex()]!=AUTO_CAP)
             if ndi:
                 self.sync.setChecked(False)
             self.source.lineEdit().setPlaceholderText('Nom NDI complet' if ndi else 'adresse:port')
@@ -357,7 +359,7 @@ class Lane(W.QGroupBox):
             self.frames=self.dropped=0
             self.since=time.monotonic()
 
-    def action(self, enable, allow_direct=True):
+    def action(self, enable, allow_direct=True, tcp_mode=None):
         if not enable:
             self.stop()
             return
@@ -378,6 +380,7 @@ class Lane(W.QGroupBox):
                 if not 0<=sid<len(screens):
                     raise ValueError('Aucun écran actif')
                 self.delay_frames=LATENCIES[self.latency.currentIndex()]
+                self.pending=deque(maxlen=10 if self.delay_frames==AUTO_CAP else 6)
                 self.clocked=not self.protocol.currentIndex() and self.sync.isChecked() and self.delay_frames>0
                 self.playout=Playout(self.delay_frames,self.clocked)
                 screen=screens[sid]
@@ -427,7 +430,7 @@ class Lane(W.QGroupBox):
                 sample=self.sampling.currentData()
                 worker=(ndi_media.Camera(*args,sampling=sample) if ndi else
                         Camera(self.screen.currentData(),6510,*args,quality=OMT_PROFILES[self.quality.currentIndex()],
-                               threads=self.threads.currentIndex(),sampling=sample))
+                               threads=self.threads.currentIndex(),sampling=sample,tcp_mode=tcp_mode))
             self.job=Job(worker,self)
             self.job.done.connect(self.finish)
             self.job.note.connect(self.state.setText)
@@ -442,6 +445,8 @@ class Lane(W.QGroupBox):
     def controls(self,on):
         for widget in [self.protocol,self.source,self.screen,self.mode]+([self.latency,self.sync,self.preview] if self.n else [self.name,self.rate,self.quality,self.threads,self.sampling]):
             widget.setEnabled(on)
+        if on and self.n and LATENCIES[self.latency.currentIndex()]==AUTO_CAP:
+            self.sync.setEnabled(False)
         if on and self.protocol.currentIndex():
             (self.sync if self.n else self.screen).setEnabled(False)
 
@@ -652,6 +657,8 @@ class Console(W.QWidget):
                     elif not self.ndi_ready:
                         raise ValueError('NDI indisponible')
                     frames=latency_frames(d)
+                    if frames==AUTO_CAP and d.get('sync'):
+                        raise ValueError('Désactiver l’horloge OMT en mode adaptatif')
                     lane.protocol.setCurrentIndex(proto)
                     screen=int(d['screen'])
                     if not 0<=screen<lane.screen.count():
@@ -674,7 +681,7 @@ class Console(W.QWidget):
                             raise ValueError('Caméra ou interface absente')
                         widget.setCurrentIndex(j)
                     lane.select_capture(d)
-                    lane.action(True)
+                    lane.action(True,tcp_mode=d.get('tcpMode'))
                 else:
                     raise ValueError('Commande invalide')
             self.report()
@@ -690,6 +697,9 @@ class Console(W.QWidget):
                lanes=[dict(active=bool(lane.job),state=lane.state.text()) for lane in self.lanes])
         d['capture']=tx.capabilities
         d['videoOptions']=True
+        d['adaptivePlayout']=True
+        if sys.platform=='win32':
+            d['tcpPacing']=True
         if tx.job:
             w=tx.job.worker
             d["videoStats"]=w.stats

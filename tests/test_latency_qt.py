@@ -19,7 +19,7 @@ class QtPlayback(unittest.TestCase):
     def test_controls(self):
         from pi_app import Lane
         lane=Lane(1)
-        self.assertEqual(lane.latency.count(),4)
+        self.assertEqual(lane.latency.count(),5)
         lane.sync.setChecked(True)
         self.assertEqual(lane.latency.currentIndex(),3)
         lane.latency.setCurrentIndex(0)
@@ -32,7 +32,7 @@ class QtPlayback(unittest.TestCase):
                 self.assertFalse(lane.latency.isEnabled())
                 lane.controls(True)
                 self.assertTrue(lane.latency.isEnabled())
-                self.assertEqual(lane.sync.isEnabled(),not proto)
+                self.assertEqual(lane.sync.isEnabled(),not proto and depth!=6)
                 self.assertEqual(lane.latency.currentIndex(),i)
         lane.close()
 
@@ -47,7 +47,7 @@ class QtPlayback(unittest.TestCase):
             lane.playout=Playout(depth)
             with patch.object(lane.playout,'now',return_value=10**9):
                 lane.receive(buf,16,16,0,30,1)
-            target=10**9+depth*10**9//30
+            target=10**9+(1 if depth==6 else depth)*10**9//30
             if depth:
                 with patch.object(lane.playout,'now',return_value=target-1):
                     lane.present()
@@ -56,5 +56,5 @@ class QtPlayback(unittest.TestCase):
                 lane.present()
                 self.assertFalse(lane.pending)
                 self.assertEqual(lane.playout.stats()['queueSamples'],1)
-        self.assertEqual(lane.output.update.call_count,4)
+        self.assertEqual(lane.output.update.call_count,len(LATENCIES))
         lane.close()

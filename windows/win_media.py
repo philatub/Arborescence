@@ -3,12 +3,38 @@ import os
 from pathlib import Path
 import re
 import socket
+import struct
 import subprocess
 import sys
 import time
 
 ROOT=Path(__file__).resolve().parent
 OMT='_omt._tcp.local.'
+
+# mstcpip.h, TCP_INFO_v0. Explicit padding for BOOLEANs and 64-bit alignment.
+_TCP_INFO = struct.Struct('<IIQB3x7I2Q5IB3x')
+_TCP_NAMES = ('state','mss','connectionMs','timestamps','rttUs','minRttUs',
+              'inFlight','cwnd','sndWnd','rcvWnd','rcvBuf','bytesOut','bytesIn',
+              'bytesReordered','bytesRetrans','fastRetrans','dupAcksIn',
+              'timeoutEpisodes','synRetrans')
+
+def tcp_snapshot(sock):
+    """Cumulative Winsock counters for this subscription only. Never block video on failure."""
+    import ctypes as C
+    try:
+        handle=sock.fileno()
+        if handle<0:
+            return None
+        version=C.c_uint32(0)
+        used=C.c_uint32()
+        data=C.create_string_buffer(_TCP_INFO.size)
+        rc=C.windll.ws2_32.WSAIoctl(C.c_size_t(handle),C.c_uint32(0xD8000027),
+            C.byref(version),C.sizeof(version),data,len(data),C.byref(used),None,None)
+        if rc or used.value!=len(data):
+            return None
+        return dict(zip(_TCP_NAMES,_TCP_INFO.unpack(data.raw)))
+    except (AttributeError,OSError,ValueError):
+        return None
 
 def ffmpeg():
     return str(next(ROOT.glob('imageio_ffmpeg/binaries/ffmpeg*.exe')))
@@ -66,13 +92,17 @@ def read_frames(proc,stopped,raw,overlap):
     from concurrent.futures import ThreadPoolExecutor
     spare=C.create_string_buffer(len(view))
     other=memoryview(spare).cast('B')
+    def read(buffer,dest):
+        count=proc.stdout.readinto(dest)
+        buffer.ready_at=time.monotonic()
+        return count
     with ThreadPoolExecutor(max_workers=1,thread_name_prefix='USB-UHD') as pool:
-        pending=pool.submit(proc.stdout.readinto,view)
+        pending=pool.submit(read,raw,view)
         try:
             while not stopped.is_set() and pending.result()==len(view):
                 if stopped.is_set():
                     break
-                pending=pool.submit(proc.stdout.readinto,other)
+                pending=pool.submit(read,spare,other)
                 yield raw
                 raw,spare=spare,raw
                 view,other=other,view

@@ -202,7 +202,7 @@ class Camera:
                             break
                         begin=time.monotonic()
                         pub.send(raw,self.w,self.h,self.fps,'UYVY' if self.sampling=='422' else 'I420')
-                        meter.add(0,begin,begin,self.sequence)
+                        meter.add(0,begin,begin,self.sequence,getattr(raw,"ready_at",None))
                 finally:
                     frames.close()
         finally:

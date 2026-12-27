@@ -7,6 +7,60 @@ from pi_media import SendMeter,Camera
 import ndi_media
 
 class Encoder(unittest.TestCase):
+    def test_stage_metrics(self):
+        cam=SimpleNamespace(w=3840,h=2160,fps=15,quality='HQ',threads=4,sampling='420',notify=Mock())
+        with patch('pi_media.time.monotonic',side_effect=[1,3,5]):
+            meter=SendMeter(cam)
+            meter.add(1000000,.96,.99,None,.95,.99)
+            meter.add(1000000,2.96,2.97,None,2.95,2.98)
+            timings=cam.stats['timingMs']
+            for name,ms in [('captureInterval',2000),('captureWait',10),('encode',10),
+                            ('writeWait',10),('write',20)]:
+                self.assertEqual(timings[name],[ms]*3)
+            meter.add(0,4.96,4.96,None,4.95)
+            self.assertEqual(cam.stats['timingMs']['ndiCall'],[40]*3)
+            self.assertNotIn('encode',cam.stats['timingMs'])
+
+    def test_payload_is_unchanged(self):
+        from pi_media import write_payload
+        data=bytes(range(256))*520+b'end'
+        for paced in (False,'paced','spread','balanced'):
+            sock=Mock()
+            with patch('pi_media.time.sleep') as wait:
+                write_payload(sock,memoryview(data),paced)
+                self.assertEqual(b''.join(c.args[0] for c in sock.sendall.call_args_list),data)
+                if not paced:
+                    wait.assert_not_called()
+                    sock.sendall.assert_called_once()
+                else:
+                    self.assertEqual(len(sock.sendall.call_args_list[0].args[0]),
+                                     {'spread':32768,'balanced':16384,'paced':8192}[paced])
+
+    def test_pacing_scope(self):
+        from pi_media import tcp_policy
+        with patch.dict('os.environ',ARBO_OMT_PACING='auto'),patch('sys.platform','win32'):
+            self.assertEqual(tcp_policy(3840,2160,15,'HQ',None),'balanced')
+            self.assertEqual(tcp_policy(3840,2160,15,'HQ','direct'),'direct')
+            self.assertEqual(tcp_policy(3840,2160,15,'SQ',None),'direct')
+            self.assertEqual(tcp_policy(1920,1080,30,'HQ',None),'direct')
+            with self.assertRaises(ValueError):
+                tcp_policy(3840,2160,15,'HQ','unknown')
+        with patch('sys.platform','linux'):
+            self.assertEqual(tcp_policy(3840,2160,15,'HQ',None),'direct')
+
+    def test_tcp_sample_per_stats_window(self):
+        cam=SimpleNamespace(w=3840,h=2160,fps=15,quality='HQ',threads=4,sampling='420',notify=Mock())
+        probe=Mock(side_effect=[{'timeoutEpisodes':2},None])
+        meter=SendMeter(cam,probe,'spread')
+        with patch('pi_media.time.monotonic',side_effect=[1,2,3,5]):
+            for t in (1,2,3):
+                meter.add(1000000,t-.02,t-.01,None)
+            probe.assert_called_once()
+            self.assertEqual(cam.stats['tcpMode'],'spread')
+            self.assertEqual(cam.stats['tcp']['timeoutEpisodes'],2)
+            meter.add(1000000,4.98,4.99,None)
+            self.assertIsNone(cam.stats['tcp'])
+
     def test_quality(self):
         self.assertEqual([omt_target(2160,15,p) for p in OMT_PROFILES],[52.43,78.64,157.29])
         self.assertEqual(omt_target(1080,60,'SQ'),209.72)
