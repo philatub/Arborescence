@@ -348,3 +348,46 @@ Utiliser des stations enregistrées au préalable dans la régie Mac, accessible
 python3 tests/latency_lan.py 192.0.2.10 192.0.2.11 192.0.2.12
 python3 tests/latency_lan.py 192.0.2.10 192.0.2.11 192.0.2.12 --protocol NDI --depth 1 0 --warmup 8 --trace
 ```
+
+## Pi 4 · Capture UHD 15 i/s en 0.5.0
+
+Essais du 27 décembre 2026 avec la caméra CSI IMX477 du Pi 4, une seule émission, un lecteur sur le Mac et une liaison Ethernet négociée à 1 Gbit/s côté Mac. Les voies de projection restent arrêtées. Le Mac vérifie les en-têtes VMX1, le 3840 × 2160 progressif à 15 i/s et le décodage de chaque image reçue. Aucune image de la caméra n’est enregistrée. Le [tableau des vingt essais OMT](tests/uhd-050.csv) distingue exposition manuelle et automatique, envoi synchrone et double tampon.
+
+### Profils OMT en exposition automatique
+
+| Entrée et profil | Durée Mac (s) | Images décodées | i/s | VMX (Mbit/s) | CPU Pi (%) | Encodage moyen (ms) | Délai médian (ms) | Pertes CSI |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 4:2:0 LQ | 30,86 | 464 | 15,005 | 52,00 | 49,65 | 34,44 | 54,19 | 0 |
+| 4:2:0 SQ | 31,00 | 466 | 15,001 | 79,10 | 52,37 | 35,12 | 62,10 | 0 |
+| 4:2:0 HQ | 30,13 | 453 | 14,999 | 153,40 | 57,47 | 38,06 | 84,22 | 0 |
+| 4:2:2 HQ, premier passage | 31,19 | 461 | 14,746 | 152,75 | 58,66 | 39,73 | 87,70 | 8 |
+| 4:2:2 HQ, deuxième passage | 60,91 | 915 | 15,006 | 156,00 | 60,02 | 39,20 | 87,76 | 0 |
+
+Le mode Auto a sélectionné quatre threads VMX. Les huit pertes du premier essai 4:2:2 coïncident avec deux intervalles où l’attente et l’envoi dépassent 67 ms par image en moyenne. La cause de ces ralentissements reste indéterminée. Le second passage ne suffit pas à valider une exploitation prolongée.
+
+Le débit et la cadence sont calculés entre la première et la dernière image décodées après 2,5 s de mise en régime, sur les intervalles complets. Le débit exclut les en-têtes. Les pertes CSI sont relevées par numéro de séquence depuis l’abonnement jusqu’au dernier relevé du Pi, actualisé environ toutes les deux secondes. Les fenêtres des deux compteurs diffèrent. Le CPU est celui de la station entière. Les moyennes Pi écartent le premier relevé.
+
+Le délai commence juste avant l’encodage sur le Pi et se termine au retour du décodeur BGRX sur le Mac. Pour estimer le décalage entre horloges, on retient le plus court de dix allers-retours de statut SSH et le milieu de cet intervalle. Demi-aller-retour observé de 0,83 à 1,01 ms, sans correction de dérive pendant chaque essai. La mesure exclut l’exposition, le traitement du capteur et l’affichage. L’intervalle P95 du CSV mesure la régularité des arrivées.
+
+### Effet des optimisations
+
+En SQ 4:2:0, les essais à double tampon sur deux, trois et quatre threads donnent respectivement 62,38, 41,72 et 35,12 ms d’encodage moyen. Le Mac décode 14,41, 15,02 et 15,00 i/s. Les séquences CSI comptent 11, 0 et 0 pertes. La durée des essais sur deux et trois threads est de 16 s environ. Les prises successives de la caméra ne garantissent pas des images identiques.
+
+En HQ 4:2:0, avec quatre threads mais un envoi synchrone, le Mac avait décodé 14,17 i/s et le Pi avait signalé 19 pertes. Le double tampon permet au réseau et à l’encodeur de travailler simultanément, avec un seul envoi en cours. Les essais manuels initiaux avaient donné des débits nettement inférieurs aux cibles, y compris en HQ. Il faut comparer les profils sur une même source.
+
+### Fidélité de luminance sur mire
+
+La commande `python3 tests/quality_uhd.py` reproduit le test hors ligne sur Mac après compilation du codec. Chaque profil encode la même mire UHD en 4:2:0, avec dégradé, damiers et bruit déterministe. Après 48 images de stabilisation, les huit images suivantes sont décodées en UYVY. Le PSNR moyen du canal Y, référence 255, vaut 36,00 dB en LQ, 37,54 dB en SQ et 38,99 dB en HQ. Ce test isole le codec. Il ne prédit ni le rendu des couleurs de la caméra ni la qualité perçue en projection.
+
+### NDI principal et aperçu
+
+Le SDK standard intégré règle automatiquement la compression à [l’émission](https://docs.ndi.video/all/developing-with-ndi/sdk/ndi-send). En [réception](https://docs.ndi.video/all/developing-with-ndi/sdk/ndi-recv), le mode principal demande la bande passante haute et le mode aperçu demande la bande passante basse.
+
+Deux séries sur le même trajet Pi 4 → Mac avec la caméra en YUV420 3840 × 2160 à 15 i/s ont donné les cadences suivantes après les 30 premières images.
+
+| Demande du Mac | Définition reçue | Premier essai (i/s) | Deuxième essai (i/s) | Trafic sortant total du Pi, deuxième essai (Mbit/s) |
+| --- | --- | ---: | ---: | ---: |
+| Principal | 3840 × 2160 | 10,90 | 10,23 | 107,41 |
+| Aperçu | 640 × 360 | 15,03 | 15,00 | 12,12 |
+
+Le deuxième essai dure environ 26 s par mode. Les compteurs du Pi indiquent 15 i/s soumises au SDK et aucun saut CSI. Le compteur de pertes interne du récepteur NDI est resté à zéro pour les deux modes. L’écart en principal reste inexpliqué. Le trafic réseau inclut les en-têtes et les autres échanges de la station. Il ne se compare pas directement au débit utile VMX. L’aperçu réduit la définition transmise et ne remplace pas un flux UHD pour la projection.

@@ -1,5 +1,6 @@
 """OMT endpoints for the Pi. No subscription or camera capture at import."""
 import ctypes as C
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import ipaddress
 import os
@@ -12,6 +13,7 @@ import threading
 import time
 
 from bridge import Publisher
+from common import OMT_PROFILES, omt_target, sampling_options
 from common import CODEC_PATH, HEADER, VIDEO, SUB, MAX_PACKET, ROOT, camera_rate, camera_size, Codec, native, P, I, exact, parse_header
 
 
@@ -132,6 +134,17 @@ def csi_capabilities(index):
             for rate in [15,23.976,24,25,29.97,30,50,59.94,60]:
                 if any(m['size'][0]>=w and m['size'][1]>=h and m['fps']+.01>=rate for m in sensors):
                     rows.append(('YUV420',w,h,rate))
+        # Probe packed 422 without starting the sensor. Some ISPs silently
+        # substitute a different format or pad the lines.
+        for h,w in FORMATS.items():
+            try:
+                camera.configure(camera.create_video_configuration(main=dict(size=(w,h),format='UYVY')))
+                actual=camera.camera_configuration()['main']
+                if (actual['format']=='UYVY' and tuple(actual['size'])==(w,h)
+                        and actual['stride']==w*2 and actual['framesize']==w*h*2):
+                    rows.extend([('UYVY-CSI',w,h,r) for f,x,y,r in rows if (x,y)==(w,h)])
+            except (ValueError,RuntimeError,KeyError):
+                continue
         controls=[]
         for key,label,step in [('AeEnable','Exposition automatique',1),('ExposureTime','Temps de pose (µs)',1),
                 ('AnalogueGain','Gain analogique',.01),('ExposureValue','Correction d’exposition (IL)',.1),
@@ -260,9 +273,21 @@ def capture_command(device,w,h,fps,fmt=''):
             '-fps_mode','passthrough','-pix_fmt','yuv420p','-f','rawvideo','pipe:1']
 
 
+def prepare_capture(cam,sampling):
+    if sampling not in sampling_options(cam.fmt):
+        raise ValueError('Échantillonnage incompatible avec la source')
+    cam.sampling=sampling
+    cam.stats=None
+    cam.sequence=None
+    cam.command=capture_command(cam.device,cam.w,cam.h,cam.fps,cam.fmt)
+    if sampling=='422' and not cam.device.startswith('csi:'):
+        cam.command[cam.command.index('-pix_fmt')+1]='uyvy422'
+
 def raw_frames(cam):
     """Borrow one camera buffer until the synchronous encoder returns."""
-    size=cam.w*cam.h*3//2
+    packed=getattr(cam,'sampling','420')=='422'
+    size=cam.w*cam.h*(4 if packed else 3)//2
+    fmt='UYVY' if packed else 'YUV420'
     if sys.platform=='win32':
         from win_media import camera_frames_win
         yield from camera_frames_win(cam,size)
@@ -276,11 +301,11 @@ def raw_frames(cam):
             camera=Picamera2(int(cam.device[4:]))
             try:
                 cfg=camera.create_video_configuration(
-                    main=dict(size=(cam.w,cam.h),format='YUV420'),
+                    main=dict(size=(cam.w,cam.h),format=fmt),
                     controls={'FrameRate':float(cam.fps)},buffer_count=5,queue=True)
                 camera.configure(cfg)
                 info=camera.camera_configuration()['main']
-                if (info['stride']==cam.w and info['format']=='YUV420'
+                if (info['stride']==cam.w*(2 if packed else 1) and info['format']==fmt
                         and tuple(info['size'])==(cam.w,cam.h) and info['framesize']==size):
                     cam.sensor=camera
                     configure_camera(cam,cam.settings)
@@ -288,6 +313,7 @@ def raw_frames(cam):
                     while not cam.stopped.is_set():
                         request=camera.capture_request()
                         try:
+                            cam.sequence=getattr(request.request,'sequence',None)
                             with MappedArray(request,'main',reshape=False,write=False) as mapped:
                                 if mapped.array.nbytes<size:
                                     raise RuntimeError('Tampon CSI incomplet')
@@ -297,7 +323,7 @@ def raw_frames(cam):
                     return
             finally:
                 camera.close()
-    if cam.settings and cam.device.startswith("csi:"):
+    if (packed or cam.settings) and cam.device.startswith("csi:"):
         raise ValueError("Format CSI incompatible avec les réglages demandés")
     raw=C.create_string_buffer(size)
     cam.process=subprocess.Popen(cam.command,stdout=subprocess.PIPE,
@@ -368,19 +394,82 @@ def discover():
     return services
 
 
+class SendMeter:
+    # Count completed sends. CSI gaps are sequence numbers; USB only exposes
+    # raw bytes, so report its cadence deficit explicitly as an estimate.
+    def __init__(self,cam):
+        self.cam=cam
+        self.last=None
+        self.total=self.lost=0
+        self.start=None
+        self.reset()
+
+    def reset(self):
+        self.frames=self.nbytes=self.encode=self.send=0
+
+    def add(self,size,begin,encoded,sequence):
+        now=time.monotonic()
+        cam=self.cam
+        if self.start is None:
+            self.start=self.first=now
+            self.last=sequence
+            return
+        if self.last is not None and sequence is not None:
+            gap=(sequence-self.last) & 0xffffffff
+            if 1<gap<0x80000000:
+                self.lost+=gap-1
+        self.last=sequence
+        self.total+=1
+        self.frames+=1
+        self.nbytes+=size
+        self.encode+=encoded-begin
+        self.send+=now-encoded
+        elapsed=now-self.start
+        if elapsed<2:
+            return
+        estimated=sequence is None
+        lost=max(0,round((now-self.first)*cam.fps)-self.total) if estimated else self.lost
+        fps=self.frames/elapsed
+        metrics=dict(fps=round(fps,2),frames=self.total+1,lost=lost,estimated=estimated,
+                     lossPct=round(100*lost/(self.total+1+lost),2),sampling=cam.sampling,
+                     sendMs=round(1000*self.send/self.frames,2))
+        text=f'{fps:.2f} i/s · {cam.w} × {cam.h}'
+        if size:
+            raw=cam.w*cam.h*(2 if cam.sampling=='422' else 1.5)
+            metrics.update(mbps=round(8e-6*self.nbytes/elapsed,2),
+                           ratio=round(raw*self.frames/self.nbytes,2),
+                           target=omt_target(cam.h,cam.fps,cam.quality),threads=cam.threads,
+                           quality=cam.quality,encodeMs=round(1000*self.encode/self.frames,2))
+            text+=f" · {cam.quality} × {cam.threads} · {metrics['mbps']} Mbit/s · {metrics['ratio']}∶1 · {metrics['encodeMs']} ms"
+        cam.stats=metrics
+        cam.notify(text+f" · {'Déficit estimé' if estimated else 'Pertes CSI'} {lost} ({metrics['lossPct']} %)"+(' · '+cam.engine if hasattr(cam,'engine') else ''))
+        self.start=now
+        self.reset()
+
+
+def send_frame(sock,info,meter,buffer,size,pts,begin,encoded,sequence):
+    sock.sendall(HEADER.pack(1,2,pts,0,size+32)+info)
+    sock.sendall(memoryview(buffer).cast('B')[:size])
+    meter.add(size,begin,encoded,sequence)
+
+
 class Camera(Publisher):
-    def __init__(self,address,port,device,w,h,fps,name,notify,fmt="",settings=None,cap=None):
+    def __init__(self,address,port,device,w,h,fps,name,notify,fmt="",settings=None,cap=None,quality="SQ",threads=0,sampling="420"):
         if not camera_size(w,h,fps):
             raise ValueError('Profil caméra invalide')
         if not re.fullmatch(r'[\w .-]{1,26}',name):
             raise ValueError('Nom de 1 à 26 caractères')
         self.fmt,self.settings,self.cap=fmt,settings or {},cap or {}
         self.pending_settings,self.result=None,''
-        self.command=capture_command(device,w,h,fps,fmt)
+        if quality not in OMT_PROFILES or type(threads)!=int or threads not in (0,1,2,3,4):
+            raise ValueError('Profil OMT ou nombre de threads invalide')
+        self.device,self.w,self.h,self.fps=device,w,h,fps
+        prepare_capture(self,sampling)
+        self.quality=quality
+        self.requested_threads=threads
+        self.threads=threads or min(os.cpu_count() or 1,4 if w*h>1920*1080 else 2)
         super().__init__(address,port)
         self.address, self.port, self.name = address, self.server.getsockname()[1], name
-        self.device = device
-        self.w,self.h,self.fps = w,h,fps
         self.notify = notify
         self.stopped = threading.Event()
         self.process = None
@@ -395,9 +484,9 @@ class Camera(Publisher):
     def run(self):
         w,h = self.w,self.h
         color = 601 if h <= 480 else 709
-        codec = Codec(2,w,h,color)
-        enc = native(C.CDLL(str(CODEC_PATH)),'ar_encode420',I,P,P,I,I,P,I)
-        buf = C.create_string_buffer(MAX_PACKET)
+        codec = Codec(self.threads,w,h,color,self.quality)
+        enc = native(C.CDLL(str(CODEC_PATH)),'ar_encode'+self.sampling,I,P,P,I,I,P,I)
+        buf,spare = (C.create_string_buffer(MAX_PACKET) for _ in range(2))
         info = VIDEO.pack(b'VMX1',w,h,*camera_rate(self.fps),w/h,0,color)
         service = None
         try:
@@ -406,6 +495,7 @@ class Camera(Publisher):
                 service = publish(self.address,self.port,label)
             threading.Thread(target=self.serve,daemon=True).start()
             while not self.stopped.is_set():
+                self.stats=None
                 self.notify(f'En attente · {self.address}:{self.port}')
                 while not self.video:
                     if self.stopped.wait(.15):
@@ -413,8 +503,11 @@ class Camera(Publisher):
                 s = self.video
                 if s is None:
                     continue
-                count = 0
-                start = time.monotonic()
+                meter=SendMeter(self)
+                # The VMX worker owns buf, the sender owns spare. Never queue
+                # a third image and never pass a borrowed sensor buffer to TCP.
+                sender=ThreadPoolExecutor(max_workers=1,thread_name_prefix="OMT-TCP")
+                pending=None
                 self.notify('Caméra active · '+label)
                 frames=camera_frames(self)
                 try:
@@ -422,23 +515,23 @@ class Camera(Publisher):
                         if self.video is not s or self.stopped.is_set():
                             break
                         pts = time.time_ns()//100
+                        begin=time.monotonic()
                         size = enc(codec.ctx,raw,w,h,buf,MAX_PACKET)
+                        encoded=time.monotonic()
                         if not 0<size<=MAX_PACKET:
                             raise RuntimeError('Erreur VMX')
-                        try:
-                            s.sendall(HEADER.pack(1,2,pts,0,size+32)+info)
-                            s.sendall(memoryview(buf).cast('B')[:size])
-                        except OSError:
-                            break
-                        count += 1
-                        delta = time.monotonic()-start
-                        if delta>=2:
-                            self.notify(f'Envoi · {count/delta:.1f} i/s · {w} × {h}'+(' · '+self.engine if hasattr(self,'engine') else ''))
-                            start,count = time.monotonic(),0
+                        if pending is not None:
+                            try:
+                                pending.result()
+                            except OSError:
+                                break
+                        pending=sender.submit(send_frame,s,info,meter,buf,size,pts,begin,encoded,self.sequence)
+                        buf,spare=spare,buf
                 finally:
-                    frames.close()
                     if self.video is s:
                         self.disconnect()
+                    sender.shutdown(wait=True)
+                    frames.close()
         finally:
             self.close()
             codec.close()

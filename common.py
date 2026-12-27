@@ -38,14 +38,33 @@ def native(lib, name, result, *args):
     return f
 
 
+OMT_PROFILES = ('LQ','SQ','HQ')
+# libvmx 31724bb · VMX_BITRATE_TABLE, in Mibit/s at 60 fps.
+OMT_TARGETS = ((2160,(200,300,600)),(1440,(120,300,450)),(1080,(86,200,260)),
+               (720,(45,68,136)),(0,(24,36,72)))
+
+def omt_target(height,fps,quality):
+    row=next(row for floor,row in OMT_TARGETS if height>=floor)
+    return round(row[OMT_PROFILES.index(quality)]*1.048576*fps/60,2)
+
+def sampling_options(fmt):
+    # Only offer 422 when the device supplies full chroma height.
+    if fmt=='UYVY-CSI':
+        return ['422']
+    if fmt.lower() in ('yuyv','uyvy','uyvy422','yuyv422','yuv422p','rgb24','bgr24','bgra','bgr0'):
+        return ['420','422']
+    return ['420']
+
 class Codec:
-    def __init__(self, threads, width=W, height=H, color=709):
+    def __init__(self, threads, width=W, height=H, color=709, quality=None):
         lib = C.CDLL(str(CODEC_PATH))
         self.destroy = native(lib, 'VMX_Destroy', None, P)
         self.encode = native(lib, 'ar_encode', I, P, P, I, P, I)
         self.decode = native(lib, 'ar_decode', I, P, P, I, P, I)
         self.pattern = native(lib, 'ar_pattern', None, P, I, I, I, I, I)
-        if color == 709:
+        if quality is not None:
+            self.ctx = native(lib,'ar_camera',P,I,I,I,I)(width,height,threads,OMT_PROFILES.index(quality))
+        elif color == 709:
             self.ctx = native(lib, 'ar_new', P, I, I, I)(width, height, threads)
         else:
             self.ctx = native(lib, 'ar_sd', P, I, I, I)(width, height, threads)

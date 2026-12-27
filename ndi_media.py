@@ -8,7 +8,7 @@ import sys
 import threading
 import time
 from common import ROOT, P, I, native, camera_size, camera_rate
-from pi_media import capture_command, camera_frames
+from pi_media import prepare_capture, camera_frames, SendMeter
 
 S, B, L = C.c_char_p, C.c_bool, C.c_int64
 
@@ -81,7 +81,8 @@ def check_frame(f):
         raise ValueError('Flux NDI incompatible · vidéo progressive ≤ 1080p60 ou UHD 30')
 
 class Stream:
-    def __init__(self,value,deliver,direct=None):
+    def __init__(self,value,deliver,direct=None,preview=False):
+        self.preview=preview
         self.direct=direct
         if not value.strip() or '\0' in value or len(value)>512:
             raise ValueError('Choisir une source NDI')
@@ -95,7 +96,7 @@ class Stream:
     def run(self):
         lib=runtime()
         yuv=bool(self.direct and self.direct.yuv)
-        cfg=Receiver(Source(self.name,None),100 if yuv else 0,100,False,b'Arborescence')
+        cfg=Receiver(Source(self.name,None),100 if yuv else 0,0 if self.preview else 100,False,b'Arborescence')
         rx=lib.recv_create_v3(C.byref(cfg))
         if not rx:
             raise RuntimeError('Récepteur NDI indisponible')
@@ -151,10 +152,10 @@ class Publisher:
         return self.lib.send_get_no_connections(self.tx,ms)>0
 
     def send(self,buf,w,h,fps,fmt='I420'):
-        if fmt not in ('I420','BGRX') or len(buf)<w*h*(3 if fmt=='I420' else 8)//2:
+        if fmt not in ('I420','UYVY','BGRX') or len(buf)<w*h*{'I420':3,'UYVY':4,'BGRX':8}[fmt]//2:
             raise ValueError('Tampon NDI invalide')
         f=Video(w,h,fourcc(fmt),*camera_rate(fps),w/h,1,2**63-1,C.addressof(buf),
-                w if fmt=='I420' else w*4,None,0)
+                w*{'I420':1,'UYVY':2,'BGRX':4}[fmt],None,0)
         self.lib.send_send_video_v2(self.tx,C.byref(f))
 
     def close(self):
@@ -163,14 +164,14 @@ class Publisher:
             self.tx=None
 
 class Camera:
-    def __init__(self,device,w,h,fps,name,notify,fmt="",settings=None,cap=None):
+    def __init__(self,device,w,h,fps,name,notify,fmt="",settings=None,cap=None,sampling="420"):
         if not camera_size(w,h,fps) or not re.fullmatch(r'[\w .-]{1,26}',name):
             raise ValueError('Nom ou profil NDI invalide')
         self.device=device
         self.fmt,self.settings,self.cap=fmt,settings or {},cap or {}
         self.pending_settings,self.result=None,''
-        self.command=capture_command(device,w,h,fps,fmt)
         self.w,self.h,self.fps=w,h,fps
+        prepare_capture(self,sampling)
         self.name,self.notify=name,notify
         self.stopped=threading.Event()
         self.process=None
@@ -185,6 +186,7 @@ class Camera:
         pub=Publisher(self.name)
         try:
             while not self.stopped.is_set():
+                self.stats=None
                 self.notify('NDI en attente · '+self.name)
                 while not pub.connected(150):
                     if self.stopped.wait(.05):
@@ -192,18 +194,15 @@ class Camera:
                 if self.stopped.is_set():
                     break
                 self.notify('Caméra active · NDI')
-                start,count=time.monotonic(),0
+                meter=SendMeter(self)
                 frames=camera_frames(self)
                 try:
                     for raw in frames:
                         if self.stopped.is_set() or not pub.connected():
                             break
-                        pub.send(raw,self.w,self.h,self.fps)
-                        count+=1
-                        delta=time.monotonic()-start
-                        if delta>=2:
-                            self.notify(f'NDI · {count/delta:.1f} i/s · {self.w} × {self.h}'+(' · '+self.engine if hasattr(self,'engine') else ''))
-                            start,count=time.monotonic(),0
+                        begin=time.monotonic()
+                        pub.send(raw,self.w,self.h,self.fps,'UYVY' if self.sampling=='422' else 'I420')
+                        meter.add(0,begin,begin,self.sequence)
                 finally:
                     frames.close()
         finally:

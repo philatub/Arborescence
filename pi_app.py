@@ -14,6 +14,7 @@ import threading
 import time
 from collections import deque
 from PyQt5 import QtCore as Q, QtGui as G, QtWidgets as W
+from common import omt_target, OMT_PROFILES, sampling_options
 from common import ROOT, FORMATS, RATES, validate_controls, LATENCIES, LATENCY_LABELS, latency_frames, Playout
 from pi_media import Camera, Stream, cameras, interfaces, endpoint, inspect_camera
 
@@ -160,8 +161,24 @@ class Lane(W.QGroupBox):
             self.sync.toggled.connect(self.sync_changed)
             grid.addWidget(self.latency,2,0)
             grid.addWidget(self.sync,2,1,1,2)
+            self.preview=combo(['NDI · Principal','NDI · Aperçu'])
+            self.preview.setAccessibleName('Bande passante NDI')
+            grid.addWidget(self.preview,2,1,1,2)
+            self.preview.hide()
         else:
             self.mode,self.rate=combo([]),combo([])
+            self.sampling=combo([])
+            self.quality=combo(['LQ · Économique','SQ · Standard','HQ · Haute qualité'])
+            self.quality.setCurrentIndex(1)
+            self.threads=combo(['Threads · Auto','1 thread','2 threads','3 threads','4 threads'])
+            self.target=W.QLabel()
+            self.sampling.setAccessibleName('Échantillonnage avant encodage')
+            self.quality.setAccessibleName('Profil OMT')
+            self.threads.setAccessibleName('Threads d’encodage OMT')
+            for n,widget in enumerate([self.quality,self.threads,self.sampling,self.target]):
+                grid.addWidget(widget,3,n)
+            self.rate.currentIndexChanged.connect(self.update_target)
+            self.quality.currentIndexChanged.connect(self.update_target)
             self.capabilities={}
             self.settings={}
             self.source.currentIndexChanged.connect(self.camera_changed)
@@ -184,7 +201,7 @@ class Lane(W.QGroupBox):
         self.protocol.currentIndexChanged.connect(self.protocol_changed)
         grid.addWidget(self.screen,1,1)
         grid.addWidget(self.toggle,1,3)
-        grid.addWidget(self.state,3,0,1,4)
+        grid.addWidget(self.state,3 if number else 4,0,1,4)
         self.frames = self.dropped = 0
 
     def latency_changed(self):
@@ -198,12 +215,17 @@ class Lane(W.QGroupBox):
     def protocol_changed(self):
         ndi=self.protocol.currentIndex()==1
         if self.n:
+            self.preview.setVisible(ndi)
+            self.sync.setVisible(not ndi)
             self.sync.setEnabled(not ndi)
             if ndi:
                 self.sync.setChecked(False)
             self.source.lineEdit().setPlaceholderText('Nom NDI complet' if ndi else 'adresse:port')
             self.fill_sources()
         else:
+            self.quality.setVisible(not ndi)
+            self.threads.setVisible(not ndi)
+            self.update_target()
             self.screen.setEnabled(not ndi)
             self.port.setText('NDI · i/s →' if ndi else 'TCP 6510 · i/s →')
             self.screen.setToolTip('Choix automatique par NDI' if ndi else '')
@@ -239,12 +261,27 @@ class Lane(W.QGroupBox):
         best=min(range(len(modes)),key=lambda i:(modes[i]['height']!=1080,30 not in modes[i]['rates']))
         self.mode.setCurrentIndex(best)
 
+    def update_target(self,*_):
+        m=self.mode.currentData()
+        fps=self.rate.currentData()
+        if self.protocol.currentIndex():
+            self.target.setText('NDI · Auto')
+        elif m and fps:
+            target=omt_target(m['height'],fps,OMT_PROFILES[self.quality.currentIndex()])
+            self.target.setText(f'≈ {target:.1f} Mbit/s')
+        else:
+            self.target.clear()
+
     def limit_rate(self,idx):
         old=self.rate.currentData()
         self.rate.clear()
         if idx<0:
             return
-        rates=self.mode.itemData(idx)['rates']
+        m=self.mode.itemData(idx)
+        self.sampling.clear()
+        for code in sampling_options(m['format']):
+            self.sampling.addItem(':'.join(code),code)
+        rates=m['rates']
         for r in rates:
             self.rate.addItem(f'{r:g}',r)
         self.rate.setCurrentIndex(rates.index(old) if old in rates else min(range(len(rates)),key=lambda i:abs(rates[i]-30)))
@@ -258,9 +295,17 @@ class Lane(W.QGroupBox):
             if ((w,h)==(m['width'],m['height']) and fps in m['rates']
                     and (not fmt or fmt==m['format'])):
                 cap=self.capabilities.get(self.source.currentData(),{})
+                choices=sampling_options(m['format'])
+                sample=choices.index(d.get('sampling',choices[0]))
+                threads=d.get('threads',0)
+                if type(threads)!=int or not 0<=threads<=4:
+                    raise ValueError('Nombre de threads invalide')
+                self.quality.setCurrentIndex(OMT_PROFILES.index(d.get('quality','SQ')))
+                self.threads.setCurrentIndex(threads)
                 self.settings=validate_controls(cap,d.get('settings',{}),fps)
                 self.mode.setCurrentIndex(i)
                 self.rate.setCurrentIndex(m['rates'].index(fps))
+                self.sampling.setCurrentIndex(sample)
                 return
         raise ValueError('Profil absent de cette source. Actualiser les sources.')
 
@@ -324,6 +369,10 @@ class Lane(W.QGroupBox):
                 if value==self.source.itemText(self.source.currentIndex()):
                     value=self.source.currentData() or value
                 worker=(ndi_media.Stream if self.protocol.currentIndex() else Stream)(value,self.receive)
+                if self.protocol.currentIndex():
+                    worker.preview=bool(self.preview.currentIndex())
+                    if worker.preview:
+                        allow_direct=False
                 sid=self.screen.currentIndex()
                 screens=displays()
                 if not 0<=sid<len(screens):
@@ -375,7 +424,10 @@ class Lane(W.QGroupBox):
                 settings=validate_controls(cap,self.settings,fps)
                 args=(self.source.currentData(),m['width'],m['height'],fps,
                       self.name.text().strip(),lambda text:self.job.note.emit(text),m['format'],settings,cap)
-                worker=ndi_media.Camera(*args) if ndi else Camera(self.screen.currentData(),6510,*args)
+                sample=self.sampling.currentData()
+                worker=(ndi_media.Camera(*args,sampling=sample) if ndi else
+                        Camera(self.screen.currentData(),6510,*args,quality=OMT_PROFILES[self.quality.currentIndex()],
+                               threads=self.threads.currentIndex(),sampling=sample))
             self.job=Job(worker,self)
             self.job.done.connect(self.finish)
             self.job.note.connect(self.state.setText)
@@ -388,7 +440,7 @@ class Lane(W.QGroupBox):
             self.finish('Erreur · '+str(e))
 
     def controls(self,on):
-        for widget in [self.protocol,self.source,self.screen,self.mode]+([self.latency,self.sync] if self.n else [self.name,self.rate]):
+        for widget in [self.protocol,self.source,self.screen,self.mode]+([self.latency,self.sync,self.preview] if self.n else [self.name,self.rate,self.quality,self.threads,self.sampling]):
             widget.setEnabled(on)
         if on and self.protocol.currentIndex():
             (self.sync if self.n else self.screen).setEnabled(False)
@@ -609,6 +661,7 @@ class Console(W.QWidget):
                     lane.screen.setCurrentIndex(screen)
                     lane.latency.setCurrentIndex(LATENCIES.index(frames))
                     lane.sync.setChecked(not proto and frames>0 and bool(d.get('sync')))
+                    lane.preview.setCurrentIndex(int(bool(proto and d.get('preview'))))
                     lane.action(True)
                 elif op=='send' and idx==2:
                     proto=['OMT','NDI'].index(d.get('protocol','OMT'))
@@ -636,8 +689,10 @@ class Console(W.QWidget):
                interfaces=[tx.screen.itemData(i) for i in range(tx.screen.count())],
                lanes=[dict(active=bool(lane.job),state=lane.state.text()) for lane in self.lanes])
         d['capture']=tx.capabilities
+        d['videoOptions']=True
         if tx.job:
             w=tx.job.worker
+            d["videoStats"]=w.stats
             d['captureResult']='En attente de la prochaine image' if w.pending_settings is not None else w.result
         return d
 

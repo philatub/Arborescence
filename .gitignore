@@ -6,3 +6,4 @@ __pycache__/
 *.local.json
 
 !tests/latence-032.csv
+!tests/uhd-050.csv

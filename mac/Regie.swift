@@ -146,8 +146,15 @@ struct InputRow:View {
             HStack(spacing:24) {
                 Toggle("Plein écran",isOn:$p.full).disabled(active)
                 LatencyPicker(p:$p).disabled(active)
+                if p.proto=="NDI" && s.snapshot.videoOptions==true {
+                    Picker("NDI",selection:Binding(get:{p.preview ?? false},set:{p.preview=$0})) {
+                        Text("Principal").tag(false)
+                        Text("Aperçu").tag(true)
+                    }.disabled(active).frame(width:158)
+                } else {
                 Toggle("Horloge OMT",isOn:$p.sync).disabled(active || p.proto=="NDI" || p.reserve==0)
                     .help("Pour les sources Arborescence horodatées et les stations à l’heure.")
+                }
                 Spacer()
                 if let ms=lane.queueMs,active {
                     Text("File "+number(ms)+" ms").monospacedDigit()
@@ -237,6 +244,68 @@ struct CaptureAdjustments:View {
         }.onChange(of:live){_,_ in draft=nil}
     }
 }
+struct VideoOptions:View {
+    @Binding var p:Patch
+    let locked:Bool
+    let stats:VideoStats?
+    let profiles:[CaptureMode]
+    private var csiModes:[CaptureMode] {
+        guard p.camera.hasPrefix("csi:") else{return []}
+        return profiles.filter { $0.width==p.captureWidth && $0.height==p.height &&
+            $0.rates.contains(p.fps) && ["YUV420","UYVY-CSI"].contains($0.format) }
+    }
+    private var samples:[String] {
+        csiModes.count==2 ? ["420","422"] : p.samples
+    }
+    private var sampling:Binding<String> {
+        Binding(get:{p.sample},set:{code in
+            if let mode=csiModes.first(where:{$0.format==(code=="422" ? "UYVY-CSI":"YUV420")}) {
+                p.select(mode)
+            }
+            p.sampling=code
+        })
+    }
+    var body:some View {
+        VStack(alignment:.leading,spacing:8) {
+            HStack {
+                if p.proto=="OMT" {
+                    Picker("Qualité",selection:Binding(get:{p.quality ?? "SQ"},set:{p.quality=$0})) {
+                        Text("LQ · Économique").tag("LQ")
+                        Text("SQ · Standard").tag("SQ")
+                        Text("HQ · Haute qualité").tag("HQ")
+                    }
+                    Picker("Threads",selection:Binding(get:{p.threads ?? 0},set:{p.threads=$0})) {
+                        Text("Auto").tag(0)
+                        ForEach(1...4,id:\.self) {n in Text(String(n)).tag(n)}
+                    }.frame(width:140)
+                    Text("Cible ≈ "+number(p.target)+" Mbit/s").font(.callout)
+                } else {
+                    Text("NDI · Compression automatique").foregroundStyle(.secondary)
+                }
+                Spacer()
+                Picker("YUV",selection:sampling) {
+                    ForEach(samples,id:\.self) {n in Text(n=="420" ? "4:2:0" : "4:2:2").tag(n)}
+                }.frame(width:116).disabled(samples.count<2)
+                .help("Échantillonnage à l’entrée de l’encodeur. Dépend du format de la source.")
+            }.disabled(locked)
+            if let v=stats, locked {
+                HStack(spacing:16) {
+                    Text(number(v.fps)+" i/s")
+                    if let rate=v.mbps {
+                        Text(number(rate)+" Mbit/s")
+                        Text(number(v.ratio)+" ∶ 1")
+                        Text("Encodage "+number(v.encodeMs)+" ms")
+                        Text(String(v.threads ?? 0)+" threads")
+                    }
+                    Text((v.estimated ? "Déficit estimé " : "Pertes CSI ")+String(v.lost)+" ("+number(v.lossPct)+" %)")
+                        .foregroundStyle(v.lost>0 ? .orange:.secondary)
+                }.font(.callout).monospacedDigit()
+                .help("Débit vidéo VMX hors réseau. Les pertes CSI sont relevées par numéro de séquence. Sur USB, le déficit est estimé par rapport à la cadence demandée.")
+            }
+        }
+    }
+}
+
 struct CameraRow:View {
     @ObservedObject var s:Station
     @Binding var p:Patch
@@ -262,7 +331,7 @@ struct CameraRow:View {
                 Image(systemName:"video").foregroundStyle(accent).font(.title3)
                 Text("SEND  ·  Capture").font(.headline)
                 Spacer()
-                Text(s.connected ? lane.state:"Hors ligne").foregroundStyle(.secondary)
+                Text(s.connected ? (locked && s.snapshot.videoStats != nil ? "Envoi · "+String(p.captureWidth)+" × "+String(p.height) : lane.state):"Hors ligne").foregroundStyle(.secondary)
                 ActionButton(s:s,i:2)
             }
             HStack {
@@ -293,6 +362,11 @@ struct CameraRow:View {
                         }
                     }.frame(width:190)
                 }.disabled(locked)
+                if s.snapshot.videoOptions==true {
+                    VideoOptions(p:$p,locked:locked,stats:s.snapshot.videoStats,profiles:profiles)
+                } else if s.connected {
+                    Text("Station antérieure à 0.5 · qualité fixe.").font(.caption).foregroundStyle(.secondary)
+                }
                 if let caps {
                     Text(caps.note).font(.caption).foregroundStyle(.secondary)
                     if caps.modes.isEmpty { Text("Profils de secours non vérifiés sur ce périphérique.").foregroundStyle(.orange) }

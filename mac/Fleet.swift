@@ -47,6 +47,9 @@ struct WireRoute: Decodable {
     var fps:Double?
     var format:String?
     var settings:[String:Double]?
+    var quality,sampling:String?
+    var threads:Int?
+    var preview:Bool?
     var `protocol`: String?
 }
 struct LaneState: Decodable {
@@ -56,7 +59,18 @@ struct LaneState: Decodable {
     var frames, dropped: Int?
     var queueMs,queueP95:Double?
 }
+struct VideoStats: Decodable {
+    let fps,lossPct,sendMs:Double
+    let frames,lost:Int
+    let estimated:Bool
+    let sampling:String
+    let mbps,ratio,target,encodeMs:Double?
+    let threads:Int?
+    let quality:String?
+}
 struct Snapshot: Decodable {
+    var videoOptions:Bool?
+    var videoStats:VideoStats?
     var health="", error=""
     var sources=[String:String](), cameras=[String:String]()
     var screens=[String](), interfaces=[String](), ndi=[String]()
@@ -91,9 +105,29 @@ struct Patch: Codable, Equatable {
     var width:Int?
     var format:String?
     var settings:[String:Double]?
+    var quality,sampling:String?
+    var threads:Int?
+    var preview:Bool?
+    var samples:[String] {
+        let fmt=format?.lowercased() ?? ""
+        if fmt=="uyvy-csi" {return ["422"]}
+        return ["yuyv","uyvy","uyvy422","yuyv422","yuv422p","rgb24","bgr24","bgra","bgr0"].contains(fmt) ? ["420","422"] : ["420"]
+    }
+    var sample:String { sampling ?? samples[0] }
+    var target:Double {
+        let rates:[Double]
+        switch height {
+        case 2160...:rates=[200,300,600]
+        case 1440...:rates=[120,300,450]
+        case 1080...:rates=[86,200,260]
+        case 720...:rates=[45,68,136]
+        default:rates=[24,36,72]
+        }
+        return rates[quality=="LQ" ? 0 : quality=="HQ" ? 2 : 1]*1.048576*fps/60
+    }
     var captureWidth:Int { width ?? [480:640,720:1280,1080:1920,2160:3840][height] ?? 0 }
     mutating func select(_ m:CaptureMode) {
-        width=m.width; height=m.height; format=m.format.isEmpty ? nil : m.format
+        sampling=nil; width=m.width; height=m.height; format=m.format.isEmpty ? nil : m.format
         if !m.rates.contains(fps) {
             fps=m.rates.min(by:{abs($0-30)<abs($1-30)}) ?? 30
         }
@@ -113,15 +147,24 @@ struct Patch: Codable, Equatable {
         camera=r.camera ?? ""; ip=r.ip ?? ""
         height=r.height ?? 1080; fps=r.fps ?? 30
         width=r.width;format=r.format;settings=r.settings
+        quality=r.quality;sampling=r.sampling;threads=r.threads;preview=r.preview
     }
     func command(_ i:Int) -> [String:Any] {
         if i==2 {
-            return ["op":"send","lane":3,"protocol":proto,"camera":camera,"ip":ip,
+            var packet:[String:Any]=["op":"send","lane":3,"protocol":proto,"camera":camera,"ip":ip,
                     "fps":fps,"height":height,"width":captureWidth,"format":format ?? "",
                     "settings":settings ?? [:]]
+            if let sampling {packet["sampling"]=sampling}
+            if proto=="OMT" {
+                if let quality {packet["quality"]=quality}
+                if let threads {packet["threads"]=threads}
+            }
+            return packet
         }
-        return ["op":"receive","lane":i+1,"protocol":proto,"address":address,
+        var packet:[String:Any]=["op":"receive","lane":i+1,"protocol":proto,"address":address,
                 "display":display,"full":full,"latency":reserve,"sync":proto=="OMT" && sync && reserve>0]
+        if proto=="NDI",let preview {packet["preview"]=preview}
+        return packet
     }
 }
 struct Entry: Codable, Identifiable {
@@ -413,7 +456,10 @@ final class Station:ObservableObject, Identifiable {
     func canStart(_ i:Int)->Bool {
         let p=entry.patches[i]
         guard connected,!snapshot.lanes[i].active,!updating,p.proto=="OMT" || snapshot.ndiReady else{return false}
+        if snapshot.videoOptions != true && (p.preview==true || p.sample=="422" ||
+            (p.proto=="OMT" && ((p.quality ?? "SQ") != "SQ" || (p.threads ?? 0) != 0))) { return false }
         if i==2 {
+            guard p.samples.contains(p.sample) else{return false}
             guard snapshot.cameras[p.camera] != nil,p.proto=="NDI" || snapshot.interfaces.contains(p.ip) else{return false}
             if let caps=snapshot.capture?[p.camera] { return caps.validate(p) }
             return p.format==nil && (p.settings ?? [:]).isEmpty && CaptureMode.legacy.contains {

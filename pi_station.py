@@ -11,7 +11,7 @@ import sys
 import time
 import uuid
 
-VERSION='0.4.0'
+VERSION='0.5.0'
 WINDOWS=sys.platform=='win32'
 if WINDOWS:
     import win_media
@@ -276,10 +276,13 @@ def run():
                 worker=lane.job.worker
                 return dict(op='send',lane=3,protocol=lane.protocol.currentText(),
                             camera=lane.source.currentData() or '',ip=lane.screen.currentData() or '',
-                            width=worker.w,height=worker.h,fps=worker.fps,format=worker.fmt,settings=worker.settings)
+                            width=worker.w,height=worker.h,fps=worker.fps,format=worker.fmt,settings=worker.settings,
+                            sampling=worker.sampling,quality=getattr(worker,'quality',None),
+                            threads=getattr(worker,'requested_threads',None))
             return dict(op='receive',lane=i,protocol=lane.protocol.currentText(),
                         address=lane.started_address,display=lane.started_display,
-                        full=bool(lane.mode.currentIndex()),sync=lane.clocked,latency=lane.delay_frames)
+                        full=bool(lane.mode.currentIndex()),sync=lane.clocked,latency=lane.delay_frames,
+                        preview=bool(lane.preview.currentIndex()))
         def report(self,error=''):
             snap=self.status_data(error)
             for i,lane in enumerate(self.lanes,1):
@@ -289,7 +292,7 @@ def run():
                     queue=lane.direct.playout if lane.direct else lane.playout
                     renderer=('D3D11' if WINDOWS else 'DMA-BUF') if lane.direct else 'Qt'
                     snap['lanes'][i-1].update(renderer=renderer,**queue.stats())
-            snap.update(version=VERSION,uid=self.identity,hostname=socket.gethostname(),
+            snap.update(serverNs=time.time_ns(),version=VERSION,uid=self.identity,hostname=socket.gethostname(),
                         startup=self.config,network=self.network,modes=self.screen_modes,
                         confirming=bool(self.pending_mode),notice=self.message,
                         phase={k:v/1e6 for k,v in phase.offset.items()},**self.stats)

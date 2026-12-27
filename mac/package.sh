@@ -11,5 +11,7 @@ COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata -cf "$res/station.tar" \
     pi/{station,remote,installer,update,compile,build-wayland}.sh pi/wayland.c \
     pi_station.py pi_app.py pi_media.py pi_display.py ndi_media.py common.py bridge.py codec.cpp
 codesign --force --sign - "$res/ArboAsk"
+# Finder metadata on a previously built Dropbox bundle prevents signing.
+if xattr -p com.apple.FinderInfo "$app" >/dev/null 2>&1; then xattr -d com.apple.FinderInfo "$app"; fi
 codesign --force --sign - "$app"
 codesign --verify --deep --strict --verbose=2 "$app"

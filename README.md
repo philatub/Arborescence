@@ -14,7 +14,7 @@ Pour afficher le bureau sans lancer la régie, utiliser [Bureaux LAN](mac/Bureau
 
 ## Piloter une capture depuis la régie Mac
 
-Avec la version 0.4.0 sur le Mac et la station, ouvrir **Stations → Flux vidéo → SEND · Capture**. Après branchement, cliquer sur **Actualiser**. Choisir la source, puis **Définition et format** et **Cadence**. Le format décrit la liaison entre le périphérique et la station. Le choix OMT ou NDI concerne l’envoi sur le réseau. À définition identique, la cadence disponible peut changer entre MJPEG et YUYV422.
+Avec la version 0.5.0 sur le Mac et la station, ouvrir **Stations → Flux vidéo → SEND · Capture**. Après branchement, cliquer sur **Actualiser**. Choisir la source, puis **Définition et format** et **Cadence**. Le format décrit la liaison entre le périphérique et la station. Le choix OMT ou NDI concerne l’envoi sur le réseau. À définition identique, la cadence disponible peut changer entre MJPEG et YUYV422.
 
 - Sur le Pi, les caméras CSI utilisent les capacités de Picamera2. Les modes de sortie sont calculés à partir des modes du capteur. Pour les périphériques USB, la station lit les modes discrets et les réglages V4L2.
 - Sur Windows, les cadences proposées sont des valeurs usuelles dans les plages DirectShow et leurs bornes. Une plage annoncée ne garantit pas la cadence réelle. Vérifier le compteur pendant l’émission avec un récepteur connecté.
@@ -25,6 +25,17 @@ Les réglages d’image dépendent du pilote. Un changement de source efface les
 Le réglage manuel de la pose ou du gain CSI coupe l’exposition automatique. La durée d’une image borne le temps de pose. À 30 i/s, le maximum théorique est de 33 333 µs. La valeur réellement possible dépend du capteur. Les configurations du Mac mémorisent la source, le profil et les corrections. Le rappel autonome des stations reste réservé aux réceptions.
 
 La régie demande les capacités et envoie les réglages par la session SSH de la station. La vidéo circule directement entre émetteur et récepteur. Les commandes OSC du superviseur Mac décrites plus bas restent limitées au choix noir, source et mire.
+
+## Qualité et débit de la caméra en 0.5.0
+
+Dans **Stations → Flux vidéo → SEND · Capture**, choisir le format d’entrée, la cadence et l’échantillonnage YUV avant d’émettre. La station Pi ou Windows propose aussi ces choix en local. Pour changer le profil, arrêter la voie SEND. La source apparaît sur le réseau dès l’activation. La caméra ne démarre qu’à la connexion d’un récepteur.
+
+- **OMT** propose LQ (économique), SQ (standard par défaut) et HQ (haute qualité). En UHD 15 i/s, les cibles respectives sont de 52,4, 78,6 et 157,3 Mbit/s. La taille dépend du contenu. Sur une image peu détaillée, le codec peut atteindre sa limite de qualité avant la cible.
+- **Threads → Auto** utilise jusqu’à quatre threads VMX au-delà du 1080p et deux aux définitions inférieures ou égales. Les réglages manuels vont de un à quatre. Un second tampon permet à TCP d’envoyer une image pendant que VMX traite la suivante.
+- **YUV** désigne l’entrée de l’encodeur. Sur une caméra CSI compatible, choisir 4:2:0 (YUV420) ou 4:2:2 (UYVY-CSI). La régie adapte le format au choix YUV à définition et cadence égales. Sur le Pi, sélectionner le format correspondant dans **Définition**. Les formats USB 4:2:2 reconnus peuvent être transmis en 4:2:2 ou sous-échantillonnés en 4:2:0. Le mode MJPEG reste en 4:2:0.
+- **NDI** utilise la compression automatique de la bibliothèque standard. Dans **RECEIVE**, choisir **Principal** pour la projection ou **Aperçu** pour demander une version allégée à la source. La définition de l’aperçu dépend de l’émetteur. Ce réglage est indépendant de la réserve de réception.
+
+Les compteurs apparaissent après deux secondes d’envoi. En OMT, le débit est celui des images VMX encodées hors en-têtes. Le rapport compare les octets YUV en entrée aux octets VMX sur la même période. Le compteur réseau de la station englobe tout le trafic émis. Le SDK NDI standard ne donne pas ici la taille des images compressées. En CSI, les numéros de séquence manquants indiquent les pertes en amont de l’émission. En l’absence de numéros, la station estime le déficit à partir de la cadence demandée et du temps écoulé. Ces données repartent de zéro à chaque abonnement et ne mesurent pas les pertes du lecteur. Voir les [mesures UHD sur Pi 4](ESSAIS.md#pi-4--capture-uhd-15-is-en-050).
 
 ## Réserve de réception en OMT et NDI
 

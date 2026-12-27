@@ -13,6 +13,17 @@ extern "C" VMX_INSTANCE *ar_sd(int w, int h, int threads) {
     if (v) VMX_SetThreads(v,threads);
     return v;
 }
+extern "C" VMX_INSTANCE *ar_camera(int w, int h, int threads, int profile) {
+    const VMX_PROFILE modes[] = {VMX_PROFILE_OMT_LQ, VMX_PROFILE_OMT_SQ, VMX_PROFILE_OMT_HQ};
+    if (profile < 0 || profile > 2 || threads < 1 || threads > 4) return nullptr;
+    auto *v = VMX_Create({w,h}, modes[profile], h <= 480 ? VMX_COLORSPACE_BT601 : VMX_COLORSPACE_BT709);
+    if (v) VMX_SetThreads(v,threads);
+    return v;
+}
+extern "C" int ar_encode422(VMX_INSTANCE *v, BYTE *src, int w, int h, BYTE *packet, int capacity) {
+    if (VMX_EncodeUYVY(v,src,2*w,0) != VMX_ERR_OK) return 0;
+    return VMX_SaveTo(v,packet,capacity);
+}
 extern "C" int ar_encode420(VMX_INSTANCE *v, BYTE *y, int w, int h, BYTE *packet, int capacity) {
     BYTE *u = y + w*h, *cr = u + w*h/4;
     if (VMX_EncodeYV12(v,y,w,u,w/2,cr,w/2,0) != VMX_ERR_OK) return 0;
