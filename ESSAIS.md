@@ -390,7 +390,36 @@ Deux séries sur le même trajet Pi 4 → Mac avec la caméra en YUV420 3840 × 
 | Principal | 3840 × 2160 | 10,90 | 10,23 | 107,41 |
 | Aperçu | 640 × 360 | 15,03 | 15,00 | 12,12 |
 
-Le deuxième essai dure environ 26 s par mode. Les compteurs du Pi indiquent 15 i/s soumises au SDK et aucun saut CSI. Le compteur de pertes interne du récepteur NDI est resté à zéro pour les deux modes. L’écart en principal reste inexpliqué. Le trafic réseau inclut les en-têtes et les autres échanges de la station. Il ne se compare pas directement au débit utile VMX. L’aperçu réduit la définition transmise et ne remplace pas un flux UHD pour la projection.
+Le deuxième essai dure environ 26 s par mode. Les compteurs du Pi indiquent 15 i/s soumises au SDK et aucun saut CSI. Le compteur de pertes interne du récepteur NDI est resté à zéro pour les deux modes. La section suivante examine l’effet du transport réseau sur cet écart. Le trafic réseau inclut les en-têtes et les autres échanges de la station. Il ne se compare pas directement au débit utile VMX. L’aperçu réduit la définition transmise et ne remplace pas un flux UHD pour la projection.
+
+### NDI UHD sur Pi 4 après changement de transport
+
+Essais du 27 décembre 2026 avec la même caméra CSI IMX477, en exposition automatique, sur Ethernet Gigabit. Le Pi 4 exécute le runtime NDI 6.4.0.2 et le Mac la version 6.1.1. Un seul lecteur décode le flux à la fois. Les sorties HDMI sont au repos.
+
+**Diagnostic.** La caméra fournit 15 i/s au SDK du Pi en YUV420. Avec le transport par défaut, le Mac décode 9,62 i/s en BGRX et 9,72 i/s en UYVY. Changer le format de sortie du décodeur apporte peu. En entrée UYVY-CSI et sortie BGRX, le Mac décode 10,42 i/s avec un intervalle maximal de 1,15 s. Le Pi ne signale aucun saut de séquence CSI dans ce dernier essai.
+
+**Comparaison des transports.** En YUV420 vers BGRX, le multi-TCP donne 15,00 i/s et le TCP simple 15,03 i/s sur des fenêtres de 14 s. L’intervalle maximal entre images décodées atteint respectivement 250 et 103 ms. Une deuxième série en YUV420 donne successivement 6,72 i/s par défaut, 15,03 i/s en TCP simple puis 4,53 i/s au retour au réglage par défaut. Dans cette série, le Pi soumet 15 i/s sans perte CSI à chaque passage. Le trafic vidéo UDP observé avec le réglage par défaut disparaît en TCP simple. Les compteurs de saturation UDP du Mac concernent l’ensemble de la machine et continuent de progresser en TCP. Ils ne permettent pas de localiser la cause des interruptions UDP.
+
+**Station installée.** Le service Arborescence 0.5.0 corrigé utilise le TCP simple en émission sur ce Pi 4. La connexion TCP de la station vers le Mac a été vérifiée pendant l’essai. Aucun réglage de compression ou de réception sur le Mac n’a été modifié. La mesure commence après les 45 premières images décodées. Le débit et le CPU sont les moyennes des relevés de la station entière, environ toutes les deux secondes.
+
+| Entrée CSI | Réception Mac | Durée (s) | Images | i/s | Trafic Pi (Mbit/s) | CPU Pi (%) | Pertes CSI | Intervalle P95 / max (ms) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 4:2:2 | 3840 × 2160 | 121,83 | 1 827 | 14,988 | 140,87 | 49,61 | 2 | 91,4 / 111,6 |
+| 4:2:0 | 3840 × 2160 | 60,61 | 899 | 14,816 | 136,51 | 54,15 | 12 | 93,2 / 301,8 |
+| 4:2:0 | Aperçu 640 × 360 | 16,33 | 246 | 15,008 | 9,69 | 48,43 | 0 | 72,0 / 92,3 |
+
+Pour ces trois passages, le SDK du Mac ne compte aucune perte dans sa file de réception. Les pertes CSI correspondent aux numéros de séquence manquants côté Pi depuis le début de l’abonnement, au dernier relevé disponible. En 4:2:2, l’appel d’envoi a généralement pris 32 à 37 ms par image sur les fenêtres observées, contre 43 à 44 ms en 4:2:0 principal. Le Pi ne signale ni sous-tension ni bridage. La différence de cadence se réduit nettement avec le TCP simple, mais les intervalles réels entre images restent variables.
+
+**Deuxième abonnement en 4:2:2.** Après arrêt et relance de SEND, le lecteur ci-dessous a décodé 1 352 images UHD en 90,071 s, soit 14,999 i/s. L’intervalle entre images décodées atteint 92,64 ms au 95ᵉ percentile et 126,07 ms au maximum. Aucun saut d’horodatage supérieur à 100 ms ni aucune perte CSI au dernier relevé. Sur cette installation, privilégier UYVY-CSI 4:2:2 à 15 i/s pour la projection en mode Principal. Ces essais ne couvrent pas les réceptions HDMI simultanées, plusieurs lecteurs ou le fonctionnement sur plusieurs heures.
+
+**Reproduire la mesure sur Mac.** Depuis la régie, choisir la caméra CSI, NDI, 3840 × 2160 à 15 i/s et démarrer SEND. Fermer les autres lecteurs de cette source. Depuis la racine du projet, avec le runtime NDI installé, relever le nom complet et le placer entre guillemets dans la deuxième commande.
+
+```sh
+python3 ndi_media.py
+python3 tests/ndi_receive.py "NOM DU PI (Nom de la source)" --seconds 90
+```
+
+Le lecteur décode chaque image sans conserver les pixels et exclut les trois premières secondes. Ajouter `--preview` pour contrôler l’aperçu séparément. `fps` correspond au nombre d’intervalles divisé par la durée entre première et dernière images mesurées. `advertised` indique la fraction de cadence déclarée. `arrivalP95Ms` et `arrivalMaxMs` décrivent le temps entre deux images décodées sur le Mac. `ptsGaps` dénombre les intervalles entre horodatages NDI dépassant 1,5 fois la période nominale. Il vaut `null` quand les horodatages sont absents ou non croissants. Ce compteur ne mesure ni les pertes du capteur ni la latence de bout en bout. Arrêter SEND après les essais.
 
 ## Reconnexion SSH de la régie Mac 0.5.0
 
@@ -409,3 +438,12 @@ build/CheckSSH
 ```
 
 Un identifiant de processus différent permet de confirmer le renouvellement de la session. Une session partagée peut subsister deux minutes après la fermeture de l’application. Pour confirmer la communication de bout en bout, vérifier également dans **Vue générale** que les données de chaque station s’actualisent. Si le chemin du socket est trop long, la régie fonctionne sans partage de session et le diagnostic local ne s’applique pas.
+
+### Mise à jour signée et reprise SSH du build 37
+
+Essai du 27 décembre 2026 sur un Mac Apple Silicon, avec une station Pi 4 et une station Windows x64 associées par clé. La mise à jour du paquet Pi modifiait l’identité de la régie signée ad hoc. Les connexions de cette variante ont expiré sur les deux postes. Les journaux disponibles n’ont pas permis d’attribuer ce délai à un filtre précis.
+
+- Le premier lancement signé Apple Development (build 36) a également connu un délai avant la connexion des deux postes. Après coupure simultanée des deux seules sessions SSH de pilotage, deux nouvelles sessions ont été observées à 4,75 s.
+- Le build 37 recompilé a une empreinte de code différente et satisfait la même exigence de signature que le build 36. Les deux sessions SSH de la régie étaient absentes avant le lancement. **Vue générale** a indiqué les deux stations en ligne sans saisie de mot de passe.
+- Une nouvelle interruption des deux sessions de pilotage a été suivie du retour des deux connexions avec de nouveaux identifiants de processus au relevé de 4,61 s. La régie a de nouveau affiché les deux stations en ligne. Ces temps incluent l’intervalle entre les relevés.
+- Les 15 fichiers de l’archive de mise à jour Pi intégrée au build 37 correspondent aux sources. Le fichier `pi_station.py` installé sur le Pi a la même empreinte que la source incluant le réglage TCP de l’émetteur NDI.

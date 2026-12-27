@@ -1,5 +1,7 @@
 """Local station. The only network control transport is the user's SSH session."""
 import argparse
+from contextlib import contextmanager
+import tempfile
 import ipaddress
 import json
 import os
@@ -140,7 +142,34 @@ def rates(prev,cur):
     return dict(cpu=round(100*(1-idle/max(total,1)),1),
                 rx=round(max(0,rx)*8e-6/max(.001,t),2),tx=round(max(0,tx)*8e-6/max(.001,t),2))
 
-def run():
+@contextmanager
+def ndi_sender_profile():
+    """Only override the Pi 4 station sender, before the first NDI initialization."""
+    if (not sys.platform.startswith("linux") or "NDI_CONFIG_DIR" in os.environ
+            or os.environ.get("ARBO_NDI_TRANSPORT","auto")=="default"
+            or (Path.home()/".ndi"/"ndi-config.v1.json").exists()):
+        yield "default"
+        return
+    try:
+        model=Path("/proc/device-tree/model").read_bytes()
+    except OSError:
+        model=b""
+    if not model.startswith(b"Raspberry Pi 4 Model B"):
+        yield "default"
+        return
+    # The SDK falls back to native TCP when RUDP, multi-TCP and UDP/FEC
+    # are disabled for send. Leave recv, groups and codec settings untouched.
+    options={key:{"send":{"enable":False}} for key in ("rudp","tcp","unicast")}
+    with tempfile.TemporaryDirectory(prefix="arbo-ndi-") as folder:
+        (Path(folder)/"ndi-config.v1.json").write_text(json.dumps({"ndi":options}),encoding="utf-8")
+        os.environ["NDI_CONFIG_DIR"]=folder
+        try:
+            yield "tcp"
+        finally:
+            os.environ.pop("NDI_CONFIG_DIR",None)
+
+
+def run(ndi_transport="default"):
     from PyQt5 import QtCore as Q,QtWidgets as W,QtNetwork as N
     from pi_app import Console,displays
     from pi_display import phase
@@ -292,7 +321,7 @@ def run():
                     queue=lane.direct.playout if lane.direct else lane.playout
                     renderer=('D3D11' if WINDOWS else 'DMA-BUF') if lane.direct else 'Qt'
                     snap['lanes'][i-1].update(renderer=renderer,**queue.stats())
-            snap.update(serverNs=time.time_ns(),version=VERSION,uid=self.identity,hostname=socket.gethostname(),
+            snap.update(ndiSendPolicy=ndi_transport,serverNs=time.time_ns(),version=VERSION,uid=self.identity,hostname=socket.gethostname(),
                         startup=self.config,network=self.network,modes=self.screen_modes,
                         confirming=bool(self.pending_mode),notice=self.message,
                         phase={k:v/1e6 for k,v in phase.offset.items()},**self.stats)
@@ -385,6 +414,7 @@ if __name__=='__main__':
     p.add_argument('action',choices=['run','relay','show'])
     a=p.parse_args()
     if a.action=='run':
-        run()
+        with ndi_sender_profile() as transport:
+            run(transport)
     else:
         relay(a.action=='show')

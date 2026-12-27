@@ -49,6 +49,10 @@ Le projet fonctionne en OMT sans bibliothèque NDI. Le composant propriétaire N
 
 NDI gère le choix des interfaces réseau. La sélection manuelle d’interface et le port TCP 6510 concernent uniquement l’émission OMT. Les deux modes transportent uniquement l’image dans cette application. Pour les formats et les limites, consulter [les essais](ESSAIS.md).
 
+Sur Raspberry Pi 4 Model B, Arborescence privilégie le TCP simple pour toutes les émissions NDI de la station. Le SDK conserve la compression automatique. La [configuration NDI](https://docs.ndi.video/all/developing-with-ndi/sdk/configuration-files) est propre au processus de la station. Elle désactive en émission les options `rudp`, `tcp` (multi-TCP) et `unicast` (UDP avec correction d’erreurs). Le TCP simple reste disponible. Les réglages de réception restent ceux du SDK.
+
+Si `NDI_CONFIG_DIR` est déjà défini ou si `~/.ndi/ndi-config.v1.json` existe, la station respecte la configuration de l’utilisateur. Pour rétablir les choix du SDK, définir `ARBO_NDI_TRANSPORT=default` dans l’environnement du service et le relancer hors exploitation. Le champ `ndiSendPolicy` de la réponse à `status` indique la politique demandée par la station (`tcp` ou `default`). Il ne décrit pas une connexion réseau observée.
+
 ## RECEIVE
 
 1. Activer les sorties des logiciels sources. Sur le Mac, la passerelle se lance par exemple avec `python3 regie.py start duo.json --lan 192.0.2.10`. Remplacer cette adresse par celle de l’interface de test. Utiliser uniquement un réseau de confiance.
@@ -76,7 +80,17 @@ La caméra CSI peut se présenter en V4L2 sur Bullseye ou via les outils libcame
 
 ## Piloter plusieurs Pi depuis le Mac
 
-Ouvrir **Arborescence** dans Applications. Pour reconstruire la régie avec Xcode sur un Mac Apple Silicon, exécuter `bash mac/compile.sh` puis copier `build/Arborescence.app` dans Applications. La compilation produit une signature locale. Le script historique `Regie.command` ouvre aussi l’application installée.
+Ouvrir **Arborescence** dans Applications. Pour reconstruire la régie avec Xcode sur un Mac Apple Silicon, exécuter `bash mac/compile.sh` puis copier `build/Arborescence.app` dans Applications. Le script historique `Regie.command` ouvre aussi l’application installée.
+
+**Signature des mises à jour.** Sur le Mac de compilation, sélectionner une identité Apple Development valide et conserver la même pour les versions successives. Relever son empreinte avec `security find-identity -v -p codesigning`. Remplacer le texte entre guillemets avant d’exécuter la commande de configuration à la racine du dépôt.
+
+```sh
+git config --local arborescence.signingIdentity "EMPREINTE DE L’IDENTITÉ"
+bash mac/compile.sh
+codesign --verify --deep --strict --verbose=2 build/Arborescence.app
+```
+
+Le réglage reste local au dépôt. La variable d’environnement `ARBO_SIGN_IDENTITY` a priorité pour une compilation ponctuelle. Sans identité configurée, la signature ad hoc reste disponible pour le développement et dépend du contenu du paquet. Une mise à jour du seul lecteur Pi peut alors changer l’identité reconnue par les contrôles d’accès réseau. Si le certificat configuré manque, la signature échoue. Vérifier les autorisations du réseau local et du pare-feu lors du premier lancement signé.
 
 1. Autoriser l’accès au réseau local si macOS le demande. Les Pi équipés du service publient une annonce Bonjour `_arborescence._tcp` sur leur réseau local. Le bouton **Ajouter une station** permet également la saisie manuelle d’un nom d’hôte ou d’une adresse IPv4.
 2. Sélectionner la station trouvée, la nommer, renseigner **Compte SSH** et **Mot de passe** puis cliquer sur **Ajouter et connecter**. Au premier contact, contrôler l’empreinte de l’hôte avant de lui faire confiance. Avec une clé SSH déjà opérationnelle, laisser le mot de passe vide.
@@ -86,7 +100,7 @@ Ouvrir **Arborescence** dans Applications. Pour reconstruire la régie avec Xcod
 6. Dans **Configurations**, enregistrer les affectations sous un nom distinct. Le rappel remplit les réglages des voies libres sans lancer de caméra ni remplacer une voie active. Les stations et configurations sont enregistrées dans `~/Library/Application Support/Arborescence` sur le Mac.
 7. Cliquer sur une station pour accéder aux deux commandes **RECEIVE**, à **SEND** et aux **Réglages du Pi**. Le crayon permet de corriger les coordonnées de connexion, par exemple si le réseau a changé.
 
-Le compte et l’adresse restent mémorisés. Le champ sécurisé transmet le mot de passe à OpenSSH pour la connexion en cours. Les configurations ne contiennent aucun mot de passe. Une connexion SSH du même compte peut être réutilisée pendant deux minutes après sa fermeture. La reconnexion automatique fonctionne lorsqu’une clé ou une connexion existante le permet. Sinon, cliquer sur **Connecter** et saisir le mot de passe dans la régie.
+Le compte et l’adresse restent mémorisés. Le champ sécurisé transmet le mot de passe à OpenSSH pour la connexion en cours. Les configurations ne contiennent aucun mot de passe. Une connexion SSH du même compte peut être réutilisée pendant deux minutes après sa fermeture. La reconnexion automatique fonctionne lorsqu’une clé ou une connexion existante le permet. Sinon, cliquer sur **Connecter** et saisir le mot de passe dans la régie. Si la connexion automatique est cochée, une panne réseau temporaire pendant une tentative manuelle déclenche aussi une reprise sans mot de passe. Les refus d’authentification et les erreurs de vérification de l’hôte suspendent les tentatives.
 
 ## Autonomie et réglages
 

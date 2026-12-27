@@ -1,0 +1,75 @@
+"""Offline checks for process-scoped NDI transport preferences."""
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+from pi_station import ndi_sender_profile
+
+
+class Transport(unittest.TestCase):
+    def setUp(self):
+        temp=tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.home=Path(temp.name)
+        for ctx in (patch.dict(os.environ,{},clear=True),patch('sys.platform','linux'),
+                    patch.object(Path,'home',return_value=self.home)):
+            ctx.start()
+            self.addCleanup(ctx.stop)
+
+    def test_scoped_profile(self):
+        with patch.object(Path,'read_bytes',return_value=b'Raspberry Pi 4 Model B Rev 1.1'):
+            with self.assertRaisesRegex(RuntimeError,'arrêt'):
+                with ndi_sender_profile() as name:
+                    self.assertEqual(name,'tcp')
+                    cfg=Path(os.environ['NDI_CONFIG_DIR'])/'ndi-config.v1.json'
+                    data=json.loads(cfg.read_text())['ndi']
+                    self.assertEqual(data,{k:{'send':{'enable':False}} for k in ['rudp','unicast','tcp']})
+                    raise RuntimeError('arrêt')
+        self.assertNotIn('NDI_CONFIG_DIR',os.environ)
+        self.assertFalse(cfg.exists())
+
+    def test_existing_settings_take_priority(self):
+        with patch.object(Path,'read_bytes',return_value=b'Raspberry Pi 4 Model B'):
+            for key,val in [('NDI_CONFIG_DIR','custom'),('ARBO_NDI_TRANSPORT','default')]:
+                with patch.dict(os.environ,{key:val}):
+                    with ndi_sender_profile() as name:
+                        self.assertEqual(name,'default')
+                    self.assertEqual(os.environ[key],val)
+            cfg=self.home/'.ndi'/'ndi-config.v1.json'
+            cfg.parent.mkdir()
+            cfg.write_text('custom')
+            with ndi_sender_profile() as name:
+                self.assertEqual(name,'default')
+                self.assertNotIn('NDI_CONFIG_DIR',os.environ)
+            self.assertEqual(cfg.read_text(),'custom')
+
+    def test_other_platforms(self):
+        for model in [b'Raspberry Pi 5 Model B',b'PC']:
+            with patch.object(Path,'read_bytes',return_value=model):
+                with ndi_sender_profile() as name:
+                    self.assertEqual(name,'default')
+        with patch('sys.platform','win32'),patch.object(Path,'read_bytes',side_effect=AssertionError):
+            with ndi_sender_profile() as name:
+                self.assertEqual(name,'default')
+
+
+class Reception(unittest.TestCase):
+    def samples(self, pts):
+        return [(i/10, stamp, 3840, 2160, 15, 1) for i, stamp in enumerate(pts)]
+
+    def test_measured_rate_and_pts_gaps(self):
+        from ndi_receive import summary
+        stats=summary(self.samples([100, 666767, 2000100]))
+        self.assertEqual(stats['fps'],10)
+        self.assertEqual(stats['advertised'],[15,1])
+        self.assertEqual(stats['ptsGaps'],1)
+
+    def test_invalid_pts_and_format_change(self):
+        from ndi_receive import summary
+        rows=self.samples([0,0,0])
+        self.assertIsNone(summary(rows)['ptsGaps'])
+        rows[-1]=(0.2,0,640,360,15,1)
+        with self.assertRaises(ValueError):
+            summary(rows)

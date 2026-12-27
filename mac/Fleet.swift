@@ -296,6 +296,13 @@ func ssh(_ entry:Entry,interactive:Bool) -> Process {
 struct SSHRetry {
     private(set) var paused=false
     private var delay=4
+    // A user may click Connect while the LAN is still coming back. Subsequent
+    // attempts always use BatchMode and never reuse a password from the sheet.
+    static func networkFailure(_ error:String)->Bool {
+        let message=error.lowercased()
+        return ["timed out","connection refused","no route to host","network is unreachable",
+                "could not resolve hostname"].contains(where:message.contains)
+    }
     mutating func pause() { paused=true; delay=4 }
     mutating func reset() { paused=false; delay=4 }
     mutating func next(_ error:String)->Int? {
@@ -393,7 +400,9 @@ final class Station:ObservableObject, Identifiable {
                 self.cleanup()
                 self.status="Hors ligne"
                 self.alert=self.errorText.contains("Permission denied") ? "Cliquez sur Connecter pour saisir les identifiants SSH." : (self.errorText.isEmpty ? "Connexion interrompue · vérifier SSH et la station" : self.errorText)
-                if wasOnline || !interactive {self.retryLater()} else {self.policy.pause()}
+                if wasOnline || !interactive || SSHRetry.networkFailure(self.errorText) {
+                    self.retryLater()
+                } else {self.policy.pause()}
                 self.changed?()
             }
         }

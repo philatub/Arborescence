@@ -47,6 +47,13 @@ import Foundation
         precondition(socket==automaticSocket(pi))
         if socket != "none" { precondition(socket != automaticSocket(pc)) }
         var links=[SSHRetry(),SSHRetry()]
+        for error in ["ssh: connect to host pi.local port 22: Operation timed out",
+                      "Connection refused","No route to host","Could not resolve hostname pc.local"] {
+            precondition(SSHRetry.networkFailure(error))
+        }
+        for error in ["Permission denied", "Host key verification failed", "Cancelled", ""] {
+            precondition(!SSHRetry.networkFailure(error))
+        }
         precondition(links[0].next("Operation timed out")==4)
         precondition(links[0].next("Operation timed out")==8)
         precondition(links[1].next("Operation timed out")==4)
