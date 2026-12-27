@@ -447,3 +447,18 @@ Essai du 27 décembre 2026 sur un Mac Apple Silicon, avec une station Pi 4 et un
 - Le build 37 recompilé a une empreinte de code différente et satisfait la même exigence de signature que le build 36. Les deux sessions SSH de la régie étaient absentes avant le lancement. **Vue générale** a indiqué les deux stations en ligne sans saisie de mot de passe.
 - Une nouvelle interruption des deux sessions de pilotage a été suivie du retour des deux connexions avec de nouveaux identifiants de processus au relevé de 4,61 s. La régie a de nouveau affiché les deux stations en ligne. Ces temps incluent l’intervalle entre les relevés.
 - Les 15 fichiers de l’archive de mise à jour Pi intégrée au build 37 correspondent aux sources. Le fichier `pi_station.py` installé sur le Pi a la même empreinte que la source incluant le réglage TCP de l’émetteur NDI.
+
+## Webcam USB sur PC Intel en boucle locale, version 0.5.0
+
+Essais du 27 décembre 2026. La webcam DirectShow **HD Camera** est distincte de la carte **USB Video** et de la source virtuelle NewTek. Les demandes de vidéo depuis le Mac ont expiré dans les deux protocoles. Les règles du pare-feu ont été conservées. Les mesures suivantes concernent donc le PC seul, qui capture, encode, décode et affiche en fenêtre. Elles ne mesurent pas la réception sur le Mac.
+
+Dans SEND, sélectionner la webcam en MJPEG 4:2:0, puis NDI ou OMT HQ avec le nombre de threads automatique. Dans RECEIVE 1 sur le même PC, choisir le flux principal de cette caméra, en fenêtre avec une image de réserve. Un passage par combinaison, pendant environ 25 s après les premières statistiques d’émission. Aucune image enregistrée.
+
+| Format demandé | Protocole | Décodage MJPEG | Affichage | Cadence de réception locale (i/s) | CPU global moyen |
+| --- | --- | --- | --- | ---: | ---: |
+| 1920 × 1080 à 30 i/s | NDI | Intel Quick Sync | D3D11 | 29,63 | 35,5 % |
+| 1920 × 1080 à 30 i/s | OMT HQ | Intel Quick Sync | D3D11 | 29,40 | 33,5 % |
+| 3840 × 2160 à 15 i/s | NDI | CPU | Qt | 12,4 à 13,0 | 80,2 % |
+| 3840 × 2160 à 15 i/s | OMT HQ | CPU | Qt | 12,0 à 13,0 | 85,1 % |
+
+Pour D3D11, la cadence provient du compteur d’images soumises sur la durée mesurée. Le lecteur a écarté 8 images en NDI et 14 en OMT sur ces intervalles. Pour Qt, les plages correspondent aux relevés ponctuels après démarrage. La cadence ne mesure ni les images distinctes du capteur ni le balayage physique de l’écran. Le profil automatique Quick Sync est actuellement limité au MJPEG 1080p30 de cette webcam. En UHD, le dernier relevé d’émission atteignait 12,88 i/s en NDI et 12,77 i/s en OMT HQ. L’incidence de l’affichage simultané reste à isoler.
