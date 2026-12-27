@@ -19,10 +19,42 @@ import Foundation
         }
         tx.select(caps.modes[1])
         precondition(tx.fps==5 && tx.format=="yuyv422")
+        tx.threads=4;tx.sampling="422";tx.quality="HQ"
+        let packet=try JSONSerialization.data(withJSONObject:tx.command(2))
+        var verified=Patch()
+        verified.apply(try JSONDecoder().decode(WireRoute.self,from:packet))
+        precondition(verified==tx && verified.sample=="422")
+        verified.height=2160;verified.fps=15
+        precondition(abs(verified.target-157.2864)<0.001)
+        verified.proto="NDI";verified.preview=true
+        precondition(verified.command(0)["preview"] as? Bool == true)
+        precondition(verified.command(2)["quality"]==nil)
         tx.fps=30
         precondition(!caps.validate(tx))
         tx.selectCamera("CSI",nil)
         precondition(tx.settings==nil && tx.format==nil)
+        // The two stations must never reuse one another's SSH session.
+        func automaticSocket(_ e:Entry) -> String {
+            let args=ssh(e,interactive:false).arguments!
+            precondition(args.contains("BatchMode=yes") && args.contains("StrictHostKeyChecking=yes"))
+            precondition(args.contains("ControlMaster=auto") && args.contains("ClearAllForwardings=yes"))
+            precondition(args.last==e.target)
+            return args[args.firstIndex(of:"-S")!+1]
+        }
+        let pi=Entry(name:"Pi",host:"pi.local",user:"test")
+        let pc=Entry(name:"PC",host:"pc.local",user:"test",windows:true)
+        let socket=automaticSocket(pi)
+        precondition(socket==automaticSocket(pi))
+        if socket != "none" { precondition(socket != automaticSocket(pc)) }
+        var links=[SSHRetry(),SSHRetry()]
+        precondition(links[0].next("Operation timed out")==4)
+        precondition(links[0].next("Operation timed out")==8)
+        precondition(links[1].next("Operation timed out")==4)
+        links[0].reset()
+        precondition(links[0].next("Connection closed")==4)
+        links[1].pause()
+        precondition(links[1].next("Connection closed")==nil)
+        precondition(links[0].next("Connection closed")==8)
         var retries=SSHRetry()
         for seconds in [4,8,16,32,60,60] {
             precondition(retries.next("Connection refused")==seconds)

@@ -10,6 +10,8 @@ La régie SwiftUI découvre les Pi par Bonjour. Chaque station dispose de deux r
 
 La régie se reconnecte en SSH aux stations dont la connexion automatique est activée. Après une coupure, elle réessaie après 4, 8, 16 et 32 secondes, puis toutes les minutes. Une déconnexion volontaire suspend les tentatives. Une erreur de clé ou d’identifiants demande une vérification. Pour les stations équipées de clés dédiées, la régie peut remplacer l’adresse IPv4 initiale par le nom local après vérification de la station.
 
+Après une coupure, laisser la reconnexion automatique active. **Annuler la reconnexion** suspend les essais. Si la régie affiche un délai dépassé, vérifier le nom local de la station et l’accès réseau d’Arborescence via SSH vers ce poste sur TCP 22. Une erreur de clé demande une vérification de l’identité de la station avant toute nouvelle association. Le [contrôle de reconnexion](ESSAIS.md#reconnexion-ssh-de-la-régie-mac-050) décrit les essais avec deux stations et le diagnostic local facultatif.
+
 Pour afficher le bureau sans lancer la régie, utiliser [Bureaux LAN](mac/Bureaux/README.md). Le bouton **Voir l’écran** ouvre le même profil depuis la fiche station.
 
 ## Piloter une capture depuis la régie Mac

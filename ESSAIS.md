@@ -391,3 +391,21 @@ Deux séries sur le même trajet Pi 4 → Mac avec la caméra en YUV420 3840 × 
 | Aperçu | 640 × 360 | 15,03 | 15,00 | 12,12 |
 
 Le deuxième essai dure environ 26 s par mode. Les compteurs du Pi indiquent 15 i/s soumises au SDK et aucun saut CSI. Le compteur de pertes interne du récepteur NDI est resté à zéro pour les deux modes. L’écart en principal reste inexpliqué. Le trafic réseau inclut les en-têtes et les autres échanges de la station. Il ne se compare pas directement au débit utile VMX. L’aperçu réduit la définition transmise et ne remplace pas un flux UHD pour la projection.
+
+## Reconnexion SSH de la régie Mac 0.5.0
+
+Essai du 27 décembre 2026 avec deux stations déjà associées, un Pi 4 et un PC Windows x64, en connexion automatique. Toutes les voies vidéo étaient arrêtées. Les deux stations étaient à nouveau en ligne avant le premier essai. La cause du délai initial reste indéterminée.
+
+1. Après interruption simultanée des deux seules sessions SSH de pilotage, les deux connexions partagées ont disparu. Deux nouveaux processus maîtres SSH ont été constatés au relevé effectué 4,71 s après la coupure. La vue générale affichait de nouveau les deux stations en ligne.
+2. Après fermeture de la régie, les deux sessions persistantes ont été fermées et leur absence vérifiée. Le lancement de la régie installée dans Applications a créé deux nouvelles sessions sans saisie de mot de passe. Le bouton **Actualiser** a confirmé le retour des données sur les deux fiches.
+3. Les commandes de pilotage, les tunnels de partage d’écran et les serveurs SSH sont indépendants. L’essai a porté uniquement sur la perte des connexions de pilotage. Il ne couvre ni une panne de réseau prolongée ni le redémarrage des clients.
+
+Le contrôle suivant est facultatif. À la racine du dépôt, sur le Mac de régie, il interroge uniquement les sockets de contrôle locaux des stations configurées en connexion automatique. Il ne crée ni ne ferme de connexion.
+
+```sh
+mkdir -p build
+swiftc -swift-version 5 mac/Fleet.swift tests/CheckSSH.swift -o build/CheckSSH
+build/CheckSSH
+```
+
+Un identifiant de processus différent permet de confirmer le renouvellement de la session. Une session partagée peut subsister deux minutes après la fermeture de l’application. Pour confirmer la communication de bout en bout, vérifier également dans **Vue générale** que les données de chaque station s’actualisent. Si le chemin du socket est trop long, la régie fonctionne sans partage de session et le diagnostic local ne s’applique pas.
