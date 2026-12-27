@@ -60,7 +60,9 @@ En OMT comme en NDI, chaque récepteur utilise par défaut son horloge locale et
 
 ## Station Windows x64
 
-[Guide du prototype Windows](windows/LISEZ-MOI.txt). Depuis le Mac, la commande `bash windows/build.sh` compile le lanceur et le codec Intel, puis assemble `build/Arborescence-Windows-x64.zip`. Depuis la version 0.3.2, la régie propose le choix du système dans la fiche de la station. Le lecteur Windows utilise Direct3D 11 pour les flux 1080p compatibles, Qt en secours et DirectShow pour la caméra. Le calage DMA-BUF et les réglages système du Pi restent propres à Linux. Les [essais sur Celeron N5095](ESSAIS.md#station-windows-x64-et-webcam-usb) couvrent deux réceptions en fenêtre et un retour caméra simultané. Deux sorties physiques restent à tester sur ce PC.
+[Guide du prototype Windows](windows/LISEZ-MOI.txt). Depuis le Mac, la commande `bash windows/build.sh` compile le lanceur et le codec Intel, puis assemble `build/Arborescence-Windows-x64.zip`. Depuis la version 0.3.2, la régie propose le choix du système dans la fiche de la station. Le lecteur Windows utilise Direct3D 11 pour les flux compatibles en 1920 × 1080 et 3840 × 2160, Qt en secours et DirectShow pour la caméra. Sur la webcam **HD Camera** en MJPEG 1080p30 ou 2160p15, le décodage Intel Quick Sync est essayé automatiquement. Le statut de SEND indique le moteur retenu. Voir les [mesures 4K15 en boucle locale](ESSAIS.md#quick-sync-et-direct3d-11-en-4k15). Le calage DMA-BUF et les réglages système du Pi restent propres à Linux. Les [essais sur Celeron N5095](ESSAIS.md#station-windows-x64-et-webcam-usb) couvrent deux réceptions en fenêtre et un retour caméra simultané. Deux sorties physiques restent à tester sur ce PC.
+
+Pour contrôler la caméra sur un autre poste, suivre le [test de réception 4K15 sur Mac en NDI et OMT](ESSAIS.md#réception-4k15-sur-mac-depuis-la-webcam-usb-windows).
 
 ## Essai sur Mac sans réseau externe
 

@@ -461,4 +461,55 @@ Dans SEND, sélectionner la webcam en MJPEG 4:2:0, puis NDI ou OMT HQ avec le no
 | 3840 × 2160 à 15 i/s | NDI | CPU | Qt | 12,4 à 13,0 | 80,2 % |
 | 3840 × 2160 à 15 i/s | OMT HQ | CPU | Qt | 12,0 à 13,0 | 85,1 % |
 
-Pour D3D11, la cadence provient du compteur d’images soumises sur la durée mesurée. Le lecteur a écarté 8 images en NDI et 14 en OMT sur ces intervalles. Pour Qt, les plages correspondent aux relevés ponctuels après démarrage. La cadence ne mesure ni les images distinctes du capteur ni le balayage physique de l’écran. Le profil automatique Quick Sync est actuellement limité au MJPEG 1080p30 de cette webcam. En UHD, le dernier relevé d’émission atteignait 12,88 i/s en NDI et 12,77 i/s en OMT HQ. L’incidence de l’affichage simultané reste à isoler.
+Pour D3D11, la cadence provient du compteur d’images soumises sur la durée mesurée. Le lecteur a écarté 8 images en NDI et 14 en OMT sur ces intervalles. Pour Qt, les plages correspondent aux relevés ponctuels après démarrage. La cadence ne mesure ni les images distinctes du capteur ni le balayage physique de l’écran. Lors de cette première série, le profil automatique Quick Sync était limité au MJPEG 1080p30 de cette webcam. En UHD, le dernier relevé d’émission atteignait 12,88 i/s en NDI et 12,77 i/s en OMT HQ. L’incidence de l’affichage simultané reste à isoler.
+
+## Quick Sync et Direct3D 11 en 4K15
+
+Essais du 27 décembre 2026 sur la même station Windows x64, Celeron N5095 et Intel UHD Graphics. Le lecteur et l’émetteur fonctionnent ensemble sur le PC. Le Mac pilote les voies par SSH. Les essais ne traversent pas le réseau vidéo jusqu’au Mac et ne modifient pas le pare-feu.
+
+### Réglages pour reproduire le test
+
+1. Dans **SEND**, choisir la webcam **HD Camera** n° 0, MJPEG, 3840 × 2160 à 15 i/s, 4:2:0. Lancer NDI ou OMT HQ avec le réglage de threads automatique. Ne pas ouvrir un deuxième lecteur de cette source pendant l’essai.
+2. Sur le même PC, dans **RECEIVE 1**, choisir le flux principal de la caméra en fenêtre, avec une image de réserve. Le statut de SEND doit afficher **MJPEG QSV** et celui de RECEIVE **D3D11**. Le lecteur ne demande pas l’aperçu NDI. Les pixels transmis au moteur de rendu sont en UYVY à la définition reçue. Le GPU adapte l’image à la taille de la fenêtre.
+3. Après la mise en régime, relever dans les réponses de la station les champs `serverNs`, `frames` et `dropped` de la voie de réception. Calculer la cadence à partir de la variation du compteur `frames` divisée par la durée écoulée. Arrêter la réception puis SEND avant de passer au protocole suivant.
+
+### Mesures intermédiaires
+
+La webcam a fourni 135 images MJPEG en neuf secondes. En isolant le décodage Quick Sync et le transfert des images brutes, la cadence mesurée atteint 15,005 i/s après les 30 premières images. Le test installé `runtime\python.exe runtime\bench_x64.py --usb-uhd` permet de refaire une mesure de capture, SEND arrêté.
+
+Un second tampon permet à FFmpeg de remplir l’image suivante pendant que le SDK NDI ou le codec VMX utilise la précédente. Quick Sync décode le MJPEG de la webcam. L’encodage réseau reste assuré par les codecs respectifs. Avec le rendu Qt, la station affichait encore environ 13 à 14 i/s. En OMT HQ, un lecteur local sans affichage a décodé 378 images en 25,005 s après exclusion des 45 premières images. La sonde sans affichage en NDI a dépassé son délai de démarrage. La comparaison finale utilise le même rendu Direct3D 11 pour les deux protocoles.
+
+### Résultats après mise en régime
+
+Chaque essai commence dix secondes après la demande de réception. La cadence SEND est la moyenne des indications du compteur d’émission relevées toutes les secondes environ. Le nombre d’images soumises et le nombre d’images écartées proviennent des différences entre compteurs Direct3D aux bornes de la mesure. La charge CPU englobe la station entière, capture et réception simultanées comprises.
+
+| Protocole | Durée (s) | SEND (i/s) | Images soumises | Direct3D (i/s) | Écartées | CPU moyen |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| NDI principal | 75,833 | 14,998 | 1 135 | 14,967 | 2 | 76,2 % |
+| OMT HQ | 75,808 | 15,001 | 1 136 | 14,985 | 1 | 67,1 % |
+
+En OMT HQ, le codec VMX a utilisé quatre threads, avec 12,63 ms d’encodage moyen par image et 158,12 Mbit/s de données vidéo. En NDI, un relevé de charge globale a atteint 98,8 % pendant une baisse ponctuelle de cadence. Le PC atteint l’objectif d’émission dans les deux cas. OMT HQ a laissé davantage de marge CPU lors de ces essais.
+
+La mesure porte sur les soumissions acceptées par Direct3D. Elle ne contrôle ni les images distinctes du capteur, ni le balayage physique d’un écran 4K, ni la stabilité sur plusieurs heures. Les images de la webcam ne sont pas enregistrées.
+
+Contrôle complémentaire en 1080p30 avec la même webcam et le même rendu. Sur des fenêtres de 12,1 s après cinq secondes de démarrage, Direct3D a accepté 351 images en NDI (29,02 i/s, 11 écartées) et 359 en OMT HQ (29,70 i/s, 3 écartées). Ce contrôle court confirme le fonctionnement des deux chemins 1080p, avec des images écartées surtout en NDI.
+
+## Réception 4K15 sur Mac depuis la webcam USB Windows
+
+Le 27 décembre 2026, la station Windows x64 optimisée et le Mac sont reliés au LAN. Dans SEND, sélectionner **HD Camera** en MJPEG 3840 × 2160 à 15 i/s, 4:2:0. Laisser les réceptions du PC à l’arrêt. Tester successivement NDI principal et OMT HQ. Arrêter SEND entre les deux essais.
+
+Au premier passage, la commande SSH répond et le Mac découvre la source NDI. Le lecteur NDI indique « Source NDI sans vidéo ». En OMT, la connexion TCP au port 6510 expire. Les deux lecteurs comptent zéro image et la station reste en attente d’un abonné. Aucune cadence vidéo ne peut être déduite de ce premier passage. À ce stade, le pare-feu Windows n’a pas été modifié.
+
+Un contrôle séparé sur le Mac avec une mire OMT en boucle locale (3840 × 2160, cadence de test forcée à 15/1 dans le processus émetteur) donne 91 images en 6,002 s après stabilisation, soit 14,996 i/s. Aucun intervalle entre horodatages source ne dépasse 100 ms. Ce contrôle valide le décodage de la mire sur le Mac. Il ne fait intervenir ni la webcam ni la liaison Ethernet.
+
+### Refaire la mesure
+
+Sur le Mac, préparer le codec OMT avec `bash build.sh` et installer séparément le runtime NDI. Depuis la racine du dépôt, remplacer le nom NDI et l’adresse d’exemple par ceux du PC. Exécuter uniquement la commande correspondant au flux en cours.
+
+```sh
+python3 ndi_media.py
+python3 tests/ndi_receive.py "PC (Caméra PC)" --seconds 75
+python3 tests/ndi_receive.py --protocol omt 192.0.2.20:6510 --seconds 75
+```
+
+La sonde décode les images en mémoire sans les enregistrer ni les afficher. Elle écarte les trois premières secondes à partir de la première image reçue. Vérifier la définition et la cadence déclarées, puis diviser le nombre d’intervalles par la durée entre première et dernière images retenues. Le 95ᵉ percentile et le maximum des intervalles décrivent la régularité des arrivées après décodage. Le compteur `ptsGaps` repère les écarts entre horodatages source supérieurs à une période et demie. Il reste indéterminé si les horodatages sont absents ou ne progressent pas. Ces valeurs ne mesurent ni la latence de bout en bout ni le rafraîchissement physique d’un écran.

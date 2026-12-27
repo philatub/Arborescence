@@ -1,5 +1,5 @@
 // Windows SDR display. One device and one flip chain per Qt output.
-// Only the GUI thread touches Direct3D. Input is packed 1080p UYVY, BT.709.
+// Only the GUI thread touches Direct3D. Input is packed 1080p or UHD UYVY, BT.709.
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
@@ -21,7 +21,7 @@ struct Surface {
     ID3D11ShaderResourceView *view{};
     ID3D11VertexShader *vs{};
     ID3D11PixelShader *ps{};
-    int w{},h{};
+    int w{},h{},pitch{};
     ~Surface(){
         if(dc)dc->ClearState();
         release(ps);release(vs);release(view);release(tex);release(target);
@@ -52,17 +52,20 @@ Out vertex(uint id:SV_VertexID){
     return v;
 }
 Texture2D<float4> uyvy:register(t0);
-float3 unpackPixel(int2 xy){
-    xy=clamp(xy,int2(0,0),int2(1919,1079));
+float3 unpackPixel(int2 xy,int2 size){
+    xy=clamp(xy,int2(0,0),size-int2(1,1));
     float4 p=uyvy.Load(int3(xy.x>>1,xy.y,0));
     return float3((xy.x&1)!=0?p.a:p.g,p.r,p.b);
 }
 float4 pixel(Out v):SV_Target {
-    float2 pos=v.uv*float2(1920,1080)-0.5;
+    uint pairs,rows;
+    uyvy.GetDimensions(pairs,rows);
+    int2 size=int2(pairs*2,rows);
+    float2 pos=v.uv*float2(size)-0.5;
     int2 q=int2(floor(pos));
     float2 f=frac(pos);
-    float3 a=lerp(unpackPixel(q),unpackPixel(q+int2(1,0)),f.x);
-    float3 b=lerp(unpackPixel(q+int2(0,1)),unpackPixel(q+int2(1,1)),f.x);
+    float3 a=lerp(unpackPixel(q,size),unpackPixel(q+int2(1,0),size),f.x);
+    float3 b=lerp(unpackPixel(q+int2(0,1),size),unpackPixel(q+int2(1,1),size),f.x);
     float3 c=(lerp(a,b,f.y)*255-float3(16,128,128))/float3(219,224,224);
     return float4(c.x+1.5748*c.z,c.x-0.187324*c.y-0.468124*c.z,c.x+1.8556*c.y,1);
 }
@@ -90,8 +93,12 @@ static bool init(Surface *s){
         code->Release();
         if(FAILED(hr))return false;
     }
+    return true;
+}
+static bool makeTexture(Surface *s,int pitch,int rows){
+    s->pitch=pitch;
     D3D11_TEXTURE2D_DESC t={};
-    t.Width=960;t.Height=1080;t.ArraySize=t.MipLevels=t.SampleDesc.Count=1;
+    t.Width=pitch/4;t.Height=rows;t.ArraySize=t.MipLevels=t.SampleDesc.Count=1;
     t.Format=DXGI_FORMAT_R8G8B8A8_UNORM;t.BindFlags=D3D11_BIND_SHADER_RESOURCE;
     t.Usage=D3D11_USAGE_DYNAMIC;t.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;
     return SUCCEEDED(s->dev->CreateTexture2D(&t,nullptr,&s->tex)) &&
@@ -108,16 +115,21 @@ API Surface *ar_open(HWND hwnd) {
     return s;
 }
 API void ar_close(Surface *s){delete s;}
-API int ar_present(Surface *s,const unsigned char *src,int bytes){
+API int ar_present_v2(Surface *s,const unsigned char *src,int bytes){
     RECT r{};
-    if(!s||!src||bytes<3840*1080||!GetClientRect(s->hwnd,&r))return -1;
+    if(!s||!src||!GetClientRect(s->hwnd,&r))return -1;
+    const int pitch=bytes==3840*1080 ? 3840 : bytes==7680*2160 ? 7680 : 0;
+    if(!pitch)return -1;
+    const int rows=bytes/pitch;
+    if(!s->pitch && !makeTexture(s,pitch,rows))return -1;
+    if(s->pitch!=pitch||!s->view)return -1;
     if(!r.right||!r.bottom||IsIconic(s->hwnd))return 0;
     if((s->w!=r.right||s->h!=r.bottom)&&!s->resize(r.right,r.bottom))return -1;
     D3D11_MAPPED_SUBRESOURCE map{};
     auto dc=s->dc;
     if(FAILED(dc->Map(s->tex,0,D3D11_MAP_WRITE_DISCARD,0,&map)))return -1;
-    if(map.RowPitch==3840)std::memcpy(map.pData,src,3840*1080);
-    else for(int y=0;y<1080;y++)std::memcpy((char*)map.pData+y*map.RowPitch,src+y*3840,3840);
+    if(map.RowPitch==pitch)std::memcpy(map.pData,src,bytes);
+    else for(int y=0;y<rows;y++)std::memcpy((char*)map.pData+y*map.RowPitch,src+y*pitch,pitch);
     dc->Unmap(s->tex,0);
     const float black[]={0,0,0,1};
     dc->OMSetRenderTargets(1,&s->target,nullptr);
@@ -128,4 +140,7 @@ API int ar_present(Surface *s,const unsigned char *src,int bytes){
     HRESULT hr=s->swap->Present(1,DXGI_PRESENT_DO_NOT_WAIT);
     if(hr==DXGI_ERROR_WAS_STILL_DRAWING||hr==DXGI_STATUS_OCCLUDED)return 0;
     return FAILED(hr)?-1:1;
+}
+API int ar_present(Surface *s,const unsigned char *src,int bytes){
+    return bytes==3840*1080 ? ar_present_v2(s,src,bytes) : -1;
 }

@@ -1,4 +1,4 @@
-"""Private 1080p benchmark on the target PC. No LAN, camera only via --usb."""
+"""Private Windows benchmark. Camera only via --usb or --usb-uhd."""
 import ctypes as C
 import sys, time, statistics, subprocess
 from common import I,P,ROOT,CODEC_PATH,MAX_PACKET,native
@@ -92,6 +92,44 @@ def usb():
             print('\n'.join(l[:140] for l in text.splitlines() if 'Video:' in l or ' -> ' in l)[:410])
             if p.returncode:print(text[-300:])
         except subprocess.TimeoutExpired: print('USB timeout')
+
+def usb_uhd(seconds=15):
+    """Measure complete raw frames, including pipe transfer, without a network sender."""
+    import threading
+    from types import SimpleNamespace
+    from win_media import camera_frames_win,capture_command
+    cam=SimpleNamespace(device='dshow:0:HD Camera',w=3840,h=2160,fps=15,
+                        fmt='mjpeg',stopped=threading.Event(),process=None,notify=print)
+    cam.command=capture_command(cam.device,cam.w,cam.h,cam.fps,cam.fmt)
+    def stop():
+        cam.stopped.set()
+        proc=cam.process
+        if proc and proc.poll() is None:
+            proc.kill()
+    timer=threading.Timer(seconds+20,stop)
+    timer.start()
+    frames=camera_frames_win(cam,cam.w*cam.h*3//2)
+    samples=[]
+    engine=None
+    try:
+        for frame in frames:
+            if engine!=cam.engine:
+                engine=cam.engine
+                samples.clear()
+            samples.append(time.perf_counter())
+            if len(samples)>31 and samples[-1]-samples[30]>=seconds:
+                break
+    finally:
+        timer.cancel()
+        frames.close()
+    if len(samples)<=31 or samples[-1]-samples[30]<seconds:
+        raise RuntimeError('Mesure UHD incomplète')
+    samples=samples[30:]
+    gaps=[1000*(b-a) for a,b in zip(samples,samples[1:])]
+    print('USB 3840x2160 15/1',engine,len(samples),'images',
+          round(len(gaps)/(samples[-1]-samples[0]),3),'i/s',
+          'P95 ms',round(statistics.quantiles(gaps,n=20,method='inclusive')[18],2),
+          'max ms',round(max(gaps),2))
 
 def render():
     from PyQt5 import QtWidgets as W
@@ -190,6 +228,9 @@ def pair(host,ndi_prefix,seconds):
                 for l in lanes:l.deleteLater()
 
 if __name__=='__main__':
+    if '--usb-uhd' in sys.argv:
+        usb_uhd()
+        sys.exit()
     if '--pair' in sys.argv:
         levels()
         pair(sys.argv[2],sys.argv[3],int(sys.argv[4]))

@@ -45,17 +45,47 @@ def capture_command(device,w,h,fps,fmt=''):
 def camera_commands(cam):
     """Only try the proven DirectShow profile by default. Never open a camera here."""
     setting=os.getenv('ARBO_MJPEG_QSV','auto')
-    tested=(cam.device=='dshow:0:HD Camera' and (cam.w,cam.h,cam.fps)==(1920,1080,30))
+    tested=(cam.device=='dshow:0:HD Camera' and
+            ((cam.w,cam.h,cam.fps)==(1920,1080,30) or
+             ((cam.w,cam.h,cam.fps)==(3840,2160,15) and getattr(cam,'fmt','')=='mjpeg')))
     if getattr(cam,'fmt','') in ('','mjpeg') and (setting=='1' or (setting=='auto' and tested)):
         pos=cam.command.index('-i')
         yield 'MJPEG QSV',cam.command[:pos]+['-c:v','mjpeg_qsv','-async_depth','1']+cam.command[pos:]
     yield 'CPU',cam.command
 
+def read_frames(proc,stopped,raw,overlap):
+    """Keep the current buffer borrowed until the caller requests the next one."""
+    import ctypes as C
+    view=memoryview(raw).cast('B')
+    if not overlap:
+        while not stopped.is_set() and proc.stdout.readinto(view)==len(view):
+            yield raw
+        return
+    # One UHD I420 frame is 12.4 MB. Drain the pipe into a second buffer
+    # while VMX or NDI uses the first. Never enqueue more than one read.
+    from concurrent.futures import ThreadPoolExecutor
+    spare=C.create_string_buffer(len(view))
+    other=memoryview(spare).cast('B')
+    with ThreadPoolExecutor(max_workers=1,thread_name_prefix='USB-UHD') as pool:
+        pending=pool.submit(proc.stdout.readinto,view)
+        try:
+            while not stopped.is_set() and pending.result()==len(view):
+                if stopped.is_set():
+                    break
+                pending=pool.submit(proc.stdout.readinto,other)
+                yield raw
+                raw,spare=spare,raw
+                view,other=other,view
+        finally:
+            # Unblock an outstanding read before waiting for the worker.
+            if not pending.done() and proc.poll() is None:
+                proc.kill()
+
 def camera_frames_win(cam,size):
     import ctypes as C
     import threading
     raw=C.create_string_buffer(size)
-    view=memoryview(raw).cast('B')
+    overlap=(cam.w,cam.h)==(3840,2160)
     for engine,cmd in camera_commands(cam):
         if cam.stopped.is_set():
             return
@@ -64,15 +94,15 @@ def camera_frames_win(cam,size):
         # A driver can block inside the decoder before its first complete frame.
         watchdog=threading.Timer(5,proc.kill)
         watchdog.start()
+        frames=read_frames(proc,cam.stopped,raw,overlap)
         try:
-            while not cam.stopped.is_set():
-                if proc.stdout.readinto(view)!=size:
-                    break
+            for frame in frames:
                 watchdog.cancel()
                 cam.engine=engine
-                yield raw
+                yield frame
         finally:
             watchdog.cancel()
+            frames.close()
             if proc.poll() is None:
                 proc.kill()
             proc.stdout.close()

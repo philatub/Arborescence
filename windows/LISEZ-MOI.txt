@@ -36,13 +36,15 @@ des balayages des écrans entre eux.
 
 Accélération sous Windows x64
 
-En réception 1080p, Direct3D 11 convertit et affiche les images UYVY
+En réception 1080p ou 3840 × 2160, Direct3D 11 convertit et affiche les images UYVY
 sur le GPU (OMT BT.709 ou NDI progressif UYVY). En cas de format
 incompatible ou de défaillance du rendu, la station réessaie avec Qt.
 Pour imposer Qt, définir ARBO_QT_ONLY=1 avant de lancer Arborescence.
 
-En émission OMT et NDI, le profil HD Camera n° 0 en 1080p30 essaie
-Intel Quick Sync pour décoder le MJPEG de la webcam. Le statut indique
+En émission OMT et NDI, sélectionner HD Camera n° 0 en MJPEG à
+1920 × 1080 à 30 i/s ou 3840 × 2160 à 15 i/s pour activer la tentative
+de décodage Intel Quick Sync. En UHD, un second tampon reçoit l’image
+suivante pendant l’encodage réseau de la précédente. Le statut indique
 le décodeur actif. À défaut de première image complète sous cinq secondes
 ou si le décodeur s'arrête, la station réessaie sur le processeur.
 ARBO_MJPEG_QSV=0 désactive cet essai. ARBO_MJPEG_QSV=1 l'étend aux
@@ -52,6 +54,12 @@ Depuis le dossier Arborescence, la commande suivante teste localement
 le codec VMX, l'affichage et les codecs Intel H.264 et MJPEG sur mire.
 runtime\python.exe runtime\bench_x64.py
 Ajouter --usb pour ouvrir brièvement HD Camera sans diffuser ses images.
+Pour mesurer uniquement les images complètes en 3840 × 2160 à 15 i/s,
+arrêter SEND et lancer la commande suivante sur le PC.
+runtime\python.exe runtime\bench_x64.py --usb-uhd
+Le test écarte les 30 premières images et mesure 15 secondes de capture
+sans enregistrement ni émission réseau. Vérifier le moteur indiqué,
+MJPEG QSV ou CPU. Ce résultat ne mesure pas la cadence du récepteur.
 
 Dans SEND, choisir la caméra ou la carte DirectShow et un profil disponible.
 La régie Mac interroge le pilote après un clic sur Actualiser. Le module

@@ -539,6 +539,12 @@ class Camera(Publisher):
                 service.Free()
 
 
+def direct_size(output,w,h):
+    # Wayland DMA-BUF surfaces remain fixed at 1080p.
+    size=getattr(output,'accept_size',None)
+    return size(w,h) if size else (w,h)==(1920,1080)
+
+
 class Stream:
     """Latest-frame reader. Keep network I/O off the Qt GUI thread."""
     def __init__(self,value,deliver,direct=None):
@@ -583,10 +589,10 @@ class Stream:
                         codec=Codec(2,w,h,color or 601)
                         if self.direct is None:
                             pixels=C.create_string_buffer(w*h*4)
-                        # DMA-BUF surfaces have a fixed mode; reject changes before decoding.
-                        elif (w,h)!=(1920,1080) or (getattr(self.direct,'bt709_only',False) and color!=709):
+                        elif ((getattr(self.direct,'bt709_only',False) and color!=709) or
+                              not direct_size(self.direct,w,h)):
                             self.direct.fallback=True
-                            raise ValueError('Mode direct réservé au 1080p')
+                            raise ValueError('Profil incompatible avec le rendu direct')
                         shape=w,h,color
                     if self.direct is not None:
                         self.direct.write(C.byref(packet,32),0,pts,num,den,codec,length-32-extra)

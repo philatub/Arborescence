@@ -56,6 +56,33 @@ class Transport(unittest.TestCase):
 
 
 class Reception(unittest.TestCase):
+    def test_receivers_use_the_same_clock(self):
+        import ndi_receive as probe
+        for protocol, name in [('ndi','Stream'), ('omt','OmtStream')]:
+            with patch.object(probe, name) as receiver, patch.object(probe, 'time') as clock:
+                clock.monotonic.side_effect=[0, 2.99, 3, 3.5, 4]
+                def emit():
+                    deliver=receiver.call_args.args[1]
+                    for i in range(5):
+                        deliver(None,3840,2160,1+i*5000000,2,1)
+                receiver.return_value.run.side_effect=emit
+                result=probe.measure('source',1,protocol=protocol)
+                self.assertEqual(result['frames'],3)
+                self.assertEqual(result['fps'],2)
+                self.assertEqual(result['ptsGaps'],0)
+                self.assertTrue(receiver.return_value.stop.called)
+
+    def test_no_preview_or_false_success_on_omt_timeout(self):
+        import ndi_receive as probe
+        with patch.object(probe, 'OmtStream') as receiver:
+            with self.assertRaises(ValueError):
+                probe.measure('source',1,True,'omt')
+            receiver.assert_not_called()
+            receiver.return_value.run.side_effect=TimeoutError
+            with self.assertRaises(TimeoutError):
+                probe.measure('source',1,protocol='omt')
+            receiver.return_value.stop.assert_called_once()
+
     def samples(self, pts):
         return [(i/10, stamp, 3840, 2160, 15, 1) for i, stamp in enumerate(pts)]
 

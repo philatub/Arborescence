@@ -8,7 +8,7 @@ import sys
 import threading
 import time
 from common import ROOT, P, I, native, camera_size, camera_rate
-from pi_media import prepare_capture, camera_frames, SendMeter
+from pi_media import prepare_capture, camera_frames, SendMeter, direct_size
 
 S, B, L = C.c_char_p, C.c_bool, C.c_int64
 
@@ -112,14 +112,14 @@ class Stream:
                 try:
                     last=time.monotonic()
                     if self.direct:
-                        if (f.width,f.height)!=(1920,1080):
+                        if not direct_size(self.direct,f.width,f.height):
                             self.direct.fallback=True
-                            raise ValueError('Mode direct réservé au 1080p')
+                            raise ValueError('Définition incompatible avec le rendu direct')
                         if yuv:
-                            if (not f.data or f.format!=fourcc('UYVY') or f.scan!=1 or not 3840<=f.stride<=65536
-                                or f.den<=0 or not 0<f.num<=60*f.den):
+                            if (not f.data or f.format!=fourcc('UYVY') or f.scan!=1 or not f.width*2<=f.stride<=65536
+                                or f.den<=0 or not 0<f.num<=(30 if f.width>1920 else 60)*f.den):
                                 self.direct.fallback=True
-                                raise ValueError('NDI 1080p UYVY attendu')
+                                raise ValueError('NDI progressif UYVY attendu')
                         else:
                             check_frame(f)
                         self.direct.write(f.data,f.stride,f.pts,f.num,f.den)
