@@ -306,7 +306,7 @@ def run(ndi_transport="default"):
                 return dict(op='send',lane=3,protocol=lane.protocol.currentText(),
                             camera=lane.source.currentData() or '',ip=lane.screen.currentData() or '',
                             width=worker.w,height=worker.h,fps=worker.fps,format=worker.fmt,settings=worker.settings,
-                            sampling=worker.sampling,quality=getattr(worker,'quality',None),
+                            transform=getattr(worker,'transform','direct'),sampling=worker.sampling,quality=getattr(worker,'quality',None),
                             threads=getattr(worker,'requested_threads',None),
                             tcpMode=getattr(worker,'requested_tcp_mode',None))
             return dict(op='receive',lane=i,protocol=lane.protocol.currentText(),

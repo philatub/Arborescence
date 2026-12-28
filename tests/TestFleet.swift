@@ -15,6 +15,25 @@ import Foundation
         precondition(verifiedGPU.useVulkan && verifiedGPU.supportsRenderer(Snapshot(vulkanAvailable:true)))
         verifiedGPU.useVulkan=false
         precondition(verifiedGPU.command(1)["vulkan"] == nil)
+        var cameraGPU=Patch()
+        cameraGPU.height=2160
+        cameraGPU.effect="hd"
+        precondition(cameraGPU.outputWidth==1920 && cameraGPU.outputHeight==1080)
+        precondition(!cameraGPU.supportsCamera(Snapshot()) && !cameraGPU.supportsPacing)
+        precondition(cameraGPU.supportsCamera(Snapshot(cameraVulkan:true)))
+        precondition(cameraGPU.command(2)["height"] as? Int == 2160)
+        precondition(cameraGPU.command(0)["transform"] == nil)
+        for proto in ["NDI","OMT"] {
+            cameraGPU.proto=proto
+            let data=try JSONSerialization.data(withJSONObject:cameraGPU.command(2))
+            var restored=Patch()
+            restored.apply(try JSONDecoder().decode(WireRoute.self,from:data))
+            precondition(restored.effect=="hd" && restored.outputHeight==1080)
+        }
+        cameraGPU.sampling="422"
+        precondition(!cameraGPU.supportsCamera(Snapshot(cameraVulkan:true)))
+        cameraGPU.effect="direct"
+        precondition(cameraGPU.command(2)["transform"] == nil)
         var paced=Patch()
         paced.height=2160; paced.fps=15; paced.tcpMode="balanced"
         let payload=try JSONSerialization.data(withJSONObject:paced.command(2))

@@ -6,7 +6,8 @@ from zipfile import ZipFile, ZIP_DEFLATED
 
 ROOT = Path(__file__).resolve().parents[2]
 VK = Path('experimental/vulkan')
-COMMON = ['pi_station.py', 'pi_app.py', 'ndi_media.py', 'vulkan_display.py',
+COMMON = ['pi_media.py', 'vulkan_camera.py', str(VK/'camera.spv'), str(VK/'verify_camera.py'),
+          str(VK/'camera_test.py'), 'pi_station.py', 'pi_app.py', 'ndi_media.py', 'vulkan_display.py',
           str(VK/'convert.spv'), str(VK/'screen.py')]
 
 
@@ -17,10 +18,12 @@ def package(arm, windows, output):
         raise ValueError('Choose a separate output directory')
     rt = 'Arborescence/runtime/'
     extra = {rt+name: ROOT/name for name in COMMON+['experimental/vulkan/convert.dll']}
-    for name in ('convert.c','present.h','convert.comp','build.sh','AFFICHAGE.md'):
+    extra[rt+'win_media.py']=ROOT/'windows/win_media.py'
+    extra['Arborescence/sources/windows/win_media.py']=ROOT/'windows/win_media.py'
+    for name in ('camera.comp','CAMERA.md','convert.c','present.h','convert.comp','build.sh','AFFICHAGE.md'):
         extra['Arborescence/sources/experimental/vulkan/'+name] = ROOT/VK/name
     with ZipFile(windows) as base:
-        for name in ('common.py','pi_display.py','pi_media.py','win_display.py'):
+        for name in ('common.py','pi_display.py','win_display.py'):
             path = ROOT/'windows'/name if name.startswith('win_') else ROOT/name
             if base.read(rt+name)!=path.read_bytes():
                 raise ValueError('Rebuild Windows station first: '+name)
@@ -35,7 +38,7 @@ def package(arm, windows, output):
             raise ValueError('Broken Windows archive')
     pi = output/'Arborescence-Vulkan-Pi4-arm64.tar.gz'
     with tarfile.open(pi,'w:gz') as t:
-        for name in COMMON+['pi/wayland.c','experimental/vulkan/AFFICHAGE.md']:
+        for name in COMMON+['experimental/vulkan/CAMERA.md','pi/wayland.c','experimental/vulkan/AFFICHAGE.md']:
             t.add(ROOT/name,name)
         t.add(arm/'wayland.so','build/wayland.so')
         t.add(arm/'convert.so','experimental/vulkan/convert.so')

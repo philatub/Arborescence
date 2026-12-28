@@ -230,6 +230,9 @@ def camera_frames(cam):
     if not csi:
         configure_camera(cam,cam.settings)
     frames=raw_frames(cam)
+    if getattr(cam,'transform','direct')!='direct':
+        from vulkan_camera import processed
+        frames=processed(cam,frames)
     adjustment=None
     try:
         for raw in frames:
@@ -441,15 +444,19 @@ class SendMeter:
         metrics=dict(fps=round(fps,2),frames=self.total+1,lost=lost,estimated=estimated,
                      lossPct=round(100*lost/(self.total+1+lost),2),sampling=cam.sampling,
                      sendMs=round(1000*self.send/self.frames,2))
-        text=f'{fps:.2f} i/s · {cam.w} × {cam.h}'
+        w,h=getattr(cam,'tx_size',(cam.w,cam.h))
+        text=f'{fps:.2f} i/s · {w} × {h}'
+        if getattr(cam,'processing',None):
+            metrics['processing']=cam.processing
+            text+=f" · Vulkan {cam.processing['meanMs']} ms"
         if size:
             if self.tcp_probe:
                 metrics['tcp']=self.tcp_probe()
                 metrics['tcpMode']=self.tcp_mode
-            raw=cam.w*cam.h*(2 if cam.sampling=='422' else 1.5)
+            raw=w*h*(2 if cam.sampling=='422' else 1.5)
             metrics.update(mbps=round(8e-6*self.nbytes/elapsed,2),
                            ratio=round(raw*self.frames/self.nbytes,2),
-                           target=omt_target(cam.h,cam.fps,cam.quality),threads=cam.threads,
+                           target=omt_target(h,cam.fps,cam.quality),threads=cam.threads,
                            quality=cam.quality,encodeMs=round(1000*self.encode/self.frames,2))
             text+=f" · {cam.quality} × {cam.threads} · {metrics['mbps']} Mbit/s · {metrics['ratio']}∶1 · {metrics['encodeMs']} ms"
         if self.timing:
@@ -559,7 +566,7 @@ class Camera(Publisher):
             process.kill()
 
     def run(self):
-        w,h = self.w,self.h
+        w,h = getattr(self,"tx_size",(self.w,self.h))
         color = 601 if h <= 480 else 709
         codec = Codec(self.threads,w,h,color,self.quality)
         enc = native(C.CDLL(str(CODEC_PATH)),'ar_encode'+self.sampling,I,P,P,I,I,P,I)
@@ -595,7 +602,7 @@ class Camera(Publisher):
                         packet=b''.join((HEADER.pack(1,2,pts,0,size+32),info,
                                          memoryview(buf).cast('B')[:size]))
                         self.publish_frame(packet)
-                        meter.add(size,begin,encoded,self.sequence,getattr(raw,"ready_at",None),encoded)
+                        meter.add(size,begin,encoded,getattr(raw,"sequence",self.sequence),getattr(raw,"ready_at",None),encoded)
                 finally:
                     frames.close()
         finally:

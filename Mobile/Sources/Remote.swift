@@ -297,7 +297,7 @@ enum StateOfLink: String {
         && !p.address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         && (p.reserve != 6 || s.adaptivePlayout == true)
     }
-    return s.cameras[p.camera] != nil && (p.proto == "NDI" || s.interfaces.contains(p.ip))
+    return p.supportsCamera(s) && s.cameras[p.camera] != nil && (p.proto == "NDI" || s.interfaces.contains(p.ip))
       && (s.capture?[p.camera]?.validate(p) ?? (p.format == nil)) && p.samples.contains(p.sample)
   }
   func start(_ i: Int) {
@@ -454,7 +454,7 @@ extension Snapshot {
       && version == other.version && sources == other.sources && screens == other.screens
       && cameras == other.cameras && capture == other.capture && interfaces == other.interfaces
       && ndi == other.ndi && ndiReady == other.ndiReady && tcpPacing == other.tcpPacing
-      && vulkanAvailable == other.vulkanAvailable
+      && vulkanAvailable == other.vulkanAvailable && cameraVulkan == other.cameraVulkan
       && adaptivePlayout == other.adaptivePlayout && startup?.count == other.startup?.count
   }
 }

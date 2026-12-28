@@ -10,7 +10,7 @@
 #define API __attribute__((visibility("default")))
 #endif
 #define OUTPUT (1920*1080)
-#define SLOTS 2
+#define SLOTS 4
 #define VK(call) do { VkResult r=(call); if (r!=VK_SUCCESS) { \
     fprintf(stderr,"%s: VkResult %d\n",#call,r); return 0; } } while (0)
 
@@ -41,7 +41,7 @@ typedef struct {
     VkShaderModule shader;
     VkPipeline pipeline;
     Job jobs[SLOTS];
-    unsigned scale, bits;
+    unsigned scale, bits, camera, count;
     float tick;
     char name[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE];
 } Engine;
@@ -71,8 +71,10 @@ static int alloc_buffer(Engine *e, Buffer *b, size_t size) {
 }
 
 static int setup_job(Engine *e, Job *j) {
-    if (!alloc_buffer(e,&j->in,OUTPUT*2*e->scale*e->scale) ||
-        !alloc_buffer(e,&j->out,OUTPUT*4)) return 0;
+    unsigned pixels=OUTPUT*e->scale*e->scale;
+    unsigned src=e->camera ? pixels*3/2 : pixels*2;
+    unsigned dst=e->camera ? (e->camera==3 ? OUTPUT : pixels)*3/2 : OUTPUT*4;
+    if (!alloc_buffer(e,&j->in,src) || !alloc_buffer(e,&j->out,dst)) return 0;
     VkDescriptorSetAllocateInfo alloc={.sType=VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
         .descriptorPool=e->pool,.descriptorSetCount=1,.pSetLayouts=&e->set};
     VkDescriptorSet ds;
@@ -93,7 +95,7 @@ static int setup_job(Engine *e, Job *j) {
     VK(vkBeginCommandBuffer(j->cmd,&begin));
     vkCmdBindPipeline(j->cmd,VK_PIPELINE_BIND_POINT_COMPUTE,e->pipeline);
     vkCmdBindDescriptorSets(j->cmd,VK_PIPELINE_BIND_POINT_COMPUTE,e->layout,0,1,&ds,0,NULL);
-    vkCmdPushConstants(j->cmd,e->layout,VK_SHADER_STAGE_COMPUTE_BIT,0,4,&e->scale);
+    vkCmdPushConstants(j->cmd,e->layout,VK_SHADER_STAGE_COMPUTE_BIT,0,4,e->camera ? &e->camera : &e->scale);
     if (e->bits) {
         VkQueryPoolCreateInfo q={.sType=VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
             .queryType=VK_QUERY_TYPE_TIMESTAMP,.queryCount=2};
@@ -101,7 +103,8 @@ static int setup_job(Engine *e, Job *j) {
         vkCmdResetQueryPool(j->cmd,j->queries,0,2);
         vkCmdWriteTimestamp(j->cmd,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,j->queries,0);
     }
-    vkCmdDispatch(j->cmd,60,135,1);
+    if (e->camera) vkCmdDispatch(j->cmd,e->camera==2 ? 60 : 30,e->camera==2 ? 102 : 203,1);
+    else vkCmdDispatch(j->cmd,60,135,1);
     if (e->bits)
         vkCmdWriteTimestamp(j->cmd,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,j->queries,1);
     VkMemoryBarrier barrier={.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER,
@@ -116,6 +119,7 @@ static int init(Engine *e,const uint32_t *spv, size_t bytes) {
     VkInstanceCreateInfo ii={.sType=VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
     const char *extensions[]={VK_KHR_SURFACE_EXTENSION_NAME,PLATFORM_SURFACE};
     int live=e->view.window!=NULL;
+    if (!e->count) e->count=2;
     if (live) { ii.enabledExtensionCount=2; ii.ppEnabledExtensionNames=extensions; }
     VK(vkCreateInstance(&ii,NULL,&e->instance));
     if (live && !attach(&e->view,e->instance)) return 0;
@@ -181,7 +185,7 @@ static int init(Engine *e,const uint32_t *spv, size_t bytes) {
         .layout=e->layout,.stage={.sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
         .stage=VK_SHADER_STAGE_COMPUTE_BIT,.module=e->shader,.pName="main"}};
     VK(vkCreateComputePipelines(e->dev,VK_NULL_HANDLE,1,&ci,NULL,&e->pipeline));
-    for (int k=0;k<SLOTS;k++) if (!setup_job(e,&e->jobs[k])) return 0;
+    for (unsigned k=0;k<e->count;k++) if (!setup_job(e,&e->jobs[k])) return 0;
     return 1;
 }
 
@@ -215,26 +219,41 @@ API void ar_free(Engine *e) {
     free(e);
 }
 
-API Engine *ar_display(unsigned scale,const uint32_t *spv,size_t bytes,void *display,void *window) {
+API Engine *ar_display_slots(unsigned scale,const uint32_t *spv,size_t bytes,void *display,void *window,unsigned slots) {
+    if (slots!=2 && slots!=SLOTS) return NULL;
     if ((scale!=1 && scale!=2) || !spv || bytes<20 || bytes%4) return NULL;
     Engine *e=calloc(1,sizeof(*e));
     if (!e) return NULL;
+    e->count=slots;
     e->view.display=display;
     e->view.window=window;
     e->scale=scale;
     if (!init(e,spv,bytes)) { ar_free(e); return NULL; }
     return e;
 }
+API Engine *ar_display(unsigned scale,const uint32_t *spv,size_t bytes,void *display,void *window) {
+    return ar_display_slots(scale,spv,bytes,display,window,2);
+}
+API Engine *ar_camera(unsigned mode,const uint32_t *spv,size_t bytes) {
+    if (mode<1 || mode>3 || !spv || bytes<20 || bytes%4) return NULL;
+    Engine *e=calloc(1,sizeof(*e));
+    if (!e) return NULL;
+    e->camera=mode;
+    e->scale=mode==1 ? 1 : 2;
+    if (!init(e,spv,bytes)) { ar_free(e); return NULL; }
+    return e;
+}
 API Engine *ar_init(unsigned scale,const uint32_t *spv,size_t bytes) {
     return ar_display(scale,spv,bytes,NULL,NULL);
 }
+API int ar_slots(Engine *e) { return e->count; }
 API const char *ar_gpu(Engine *e) { return e->name; }
 API void *ar_map(Engine *e,unsigned index,int output) {
-    if (index>=SLOTS || e->jobs[index].busy) return NULL;
+    if (index>=e->count || e->jobs[index].busy) return NULL;
     return output ? e->jobs[index].out.map : e->jobs[index].in.map;
 }
 API int ar_submit(Engine *e,unsigned index) {
-    if (index>=SLOTS || e->jobs[index].busy) return 0;
+    if (index>=e->count || e->jobs[index].busy) return 0;
     Job *j=&e->jobs[index];
     VkSubmitInfo submit={.sType=VK_STRUCTURE_TYPE_SUBMIT_INFO,
         .commandBufferCount=1,.pCommandBuffers=&j->cmd};
@@ -244,7 +263,7 @@ API int ar_submit(Engine *e,unsigned index) {
     return 1;
 }
 API int ar_wait(Engine *e,unsigned index) {
-    if (index>=SLOTS || !e->jobs[index].busy) return 0;
+    if (index>=e->count || !e->jobs[index].busy) return 0;
     Job *j=&e->jobs[index];
     VK(vkWaitForFences(e->dev,1,&j->fence,VK_TRUE,2000000000ULL));
     j->busy=0;
@@ -252,7 +271,7 @@ API int ar_wait(Engine *e,unsigned index) {
 }
 
 API double ar_seconds(Engine *e,unsigned index) {
-    if (!e->bits || index>=SLOTS || e->jobs[index].busy) return -1;
+    if (!e->bits || index>=e->count || e->jobs[index].busy) return -1;
     uint64_t ticks[2];
     VkResult r=vkGetQueryPoolResults(e->dev,e->jobs[index].queries,0,2,
         sizeof(ticks),ticks,sizeof(uint64_t),VK_QUERY_RESULT_64_BIT|VK_QUERY_RESULT_WAIT_BIT);
@@ -286,7 +305,7 @@ API void ar_cpu(const uint8_t *restrict src,uint32_t *restrict dst,unsigned scal
 
 // 1 = input may be reused, 2 = still in flight, 0 = device error.
 API int ar_available(Engine *e,unsigned index) {
-    if (index>=SLOTS) return 0;
+    if (index>=e->count) return 0;
     Job *j=&e->jobs[index];
     if (j->busy) {
         VkResult r=vkGetFenceStatus(e->dev,j->fence);
@@ -299,7 +318,7 @@ API int ar_available(Engine *e,unsigned index) {
 
 // 1 = submitted to FIFO, 2 = retry later, 0 = abandon this surface.
 API int ar_present(Engine *e,unsigned index) {
-    if (!e->view.swap || index>=SLOTS || e->jobs[index].busy) return 0;
+    if (!e->view.swap || index>=e->count || e->jobs[index].busy) return 0;
     Presenter *p=&e->view;
     Job *j=&e->jobs[index];
     unsigned image;

@@ -285,6 +285,7 @@ struct VideoOptions:View {
                 p.select(mode)
             }
             p.sampling=code
+            if !p.canProcess {p.transform=nil}
         })
     }
     var body:some View {
@@ -365,7 +366,7 @@ struct CameraRow:View {
                 Image(systemName:"video").foregroundStyle(accent).font(.title3)
                 Text("SEND  ·  Capture").font(.headline)
                 Spacer()
-                Text(s.connected ? (locked && s.snapshot.videoStats != nil ? "Envoi · "+String(p.captureWidth)+" × "+String(p.height) : lane.state):"Hors ligne").foregroundStyle(.secondary)
+                Text(s.connected ? (locked && s.snapshot.videoStats != nil ? "Envoi · "+String(p.outputWidth)+" × "+String(p.outputHeight) : lane.state):"Hors ligne").foregroundStyle(.secondary)
                 ActionButton(s:s,i:2)
             }
             HStack {
@@ -397,6 +398,22 @@ struct CameraRow:View {
                     }.frame(width:190)
                 }.disabled(locked)
                 if s.snapshot.videoOptions==true {
+                    if s.snapshot.cameraVulkan==true || p.transform != nil {
+                        HStack {
+                            Picker("Traitement caméra",selection:$p.effect) {
+                                Text("Direct").tag("direct")
+                                Text("Vulkan · miroir horizontal").tag("mirror").disabled(!p.canProcess || s.snapshot.cameraVulkan != true)
+                                Text("Vulkan · UHD vers 1080p").tag("hd").disabled(!p.canProcess || p.height != 2160 || s.snapshot.cameraVulkan != true)
+                            }.frame(width:345).disabled(locked)
+                            if !p.supportsCamera(s.snapshot) {
+                                Text("Profil incompatible · choisir Direct").foregroundStyle(.orange)
+                            } else if let proc=s.snapshot.videoStats?.processing, locked {
+                                Text(proc.gpu+" · "+number(proc.meanMs)+" ms").foregroundStyle(.secondary)
+                            } else if !p.canProcess {
+                                Text("Vulkan requiert le 4:2:0 en HD ou UHD").foregroundStyle(.secondary)
+                            }
+                        }
+                    }
                     VideoOptions(p:$p,locked:locked,stats:s.snapshot.videoStats,profiles:profiles)
                     if s.snapshot.tcpPacing==true && p.supportsPacing {
                         Picker("Envoi TCP",selection:$p.tcpMode) {

@@ -4,6 +4,7 @@ cd "$(dirname "$0")"
 case "${1-linux}" in
   linux)
     "${GLSLANG:-glslangValidator}" -V convert.comp -o convert.spv
+    "${GLSLANG:-glslangValidator}" -V camera.comp -o camera.spv
     "${CC:-cc}" -std=c11 -O3 -Wall -Wextra -fPIC -shared convert.c -o convert.so -l:libvulkan.so.1
     ;;
   windows)

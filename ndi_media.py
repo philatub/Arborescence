@@ -192,6 +192,8 @@ class Camera:
         if not camera_size(w,h,fps) or not re.fullmatch(r'[\w .-]{1,26}',name):
             raise ValueError('Nom ou profil NDI invalide')
         self.device=device
+        # A linear CPU copy is cheaper than repeated SDK reads from the Pi GPU mapping.
+        self.cache_uhd_output=device.startswith('csi:') and (w,h)==(3840,2160)
         self.fmt,self.settings,self.cap=fmt,settings or {},cap or {}
         self.pending_settings,self.result=None,''
         self.w,self.h,self.fps=w,h,fps
@@ -228,8 +230,8 @@ class Camera:
                         if self.stopped.is_set() or not pub.connected():
                             break
                         begin=time.monotonic()
-                        pub.send(raw,self.w,self.h,self.fps,'UYVY' if self.sampling=='422' else 'I420')
-                        meter.add(0,begin,begin,self.sequence,getattr(raw,"ready_at",None))
+                        pub.send(raw,*getattr(self,'tx_size',(self.w,self.h)),self.fps,'UYVY' if self.sampling=='422' else 'I420')
+                        meter.add(0,begin,begin,getattr(raw,"sequence",self.sequence),getattr(raw,"ready_at",None))
                 finally:
                     frames.close()
         finally:

@@ -66,6 +66,7 @@ def run(a):
                 tick()
             start = time.monotonic()
             n, dropped = metrics()
+            mapped=getattr(lane.direct,'direct_frames',0)
             if not n:
                 print("Diagnostics",lane.job.worker.name if a.protocol=='NDI' else None,
                       getattr(lane.direct,'gpu',''),getattr(lane.direct,'shape',''),flush=True)
@@ -80,7 +81,7 @@ def run(a):
                 renderer = 'Qt'
             print(json.dumps(dict(protocol=a.protocol, renderer=renderer, gpu=getattr(d,'gpu',''),
                 fallback=lane.vk_failed, display=screen.name(), lane=a.lane, seconds=round(elapsed,3),
-                frames=count-n, discarded=errors-dropped, fps=round((count-n)/elapsed,2),
+                mapped=getattr(d,'direct_frames',0)-mapped, frames=count-n, discarded=errors-dropped, fps=round((count-n)/elapsed,2),
                 **(d or lane).playout.stats())),flush=True)
             if count<=n or (not a.auto and not a.fallback and renderer!='Vulkan FIFO'):
                 raise RuntimeError('Output mismatch')

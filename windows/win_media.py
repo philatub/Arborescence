@@ -79,7 +79,7 @@ def camera_commands(cam):
         yield 'MJPEG QSV',cam.command[:pos]+['-c:v','mjpeg_qsv','-async_depth','1']+cam.command[pos:]
     yield 'CPU',cam.command
 
-def read_frames(proc,stopped,raw,overlap):
+def read_frames(proc,stopped,raw,overlap,spare=None):
     """Keep the current buffer borrowed until the caller requests the next one."""
     import ctypes as C
     view=memoryview(raw).cast('B')
@@ -90,7 +90,8 @@ def read_frames(proc,stopped,raw,overlap):
     # One UHD I420 frame is 12.4 MB. Drain the pipe into a second buffer
     # while VMX or NDI uses the first. Never enqueue more than one read.
     from concurrent.futures import ThreadPoolExecutor
-    spare=C.create_string_buffer(len(view))
+    if spare is None:
+        spare=C.create_string_buffer(len(view))
     other=memoryview(spare).cast('B')
     def read(buffer,dest):
         count=proc.stdout.readinto(dest)
@@ -114,8 +115,11 @@ def read_frames(proc,stopped,raw,overlap):
 def camera_frames_win(cam,size):
     import ctypes as C
     import threading
-    raw=C.create_string_buffer(size)
-    overlap=(cam.w,cam.h)==(3840,2160)
+    buffers=getattr(cam,'capture_buffers',None)
+    raw=buffers[0] if buffers else C.create_string_buffer(size)
+    if buffers and any(len(b)!=size for b in buffers):
+        raise ValueError('Taille de tampon caméra incorrecte')
+    overlap=bool(buffers) or (cam.w,cam.h)==(3840,2160)
     for engine,cmd in camera_commands(cam):
         if cam.stopped.is_set():
             return
@@ -124,7 +128,7 @@ def camera_frames_win(cam,size):
         # A driver can block inside the decoder before its first complete frame.
         watchdog=threading.Timer(5,proc.kill)
         watchdog.start()
-        frames=read_frames(proc,cam.stopped,raw,overlap)
+        frames=read_frames(proc,cam.stopped,raw,overlap,buffers[1] if buffers else None)
         try:
             for frame in frames:
                 watchdog.cancel()

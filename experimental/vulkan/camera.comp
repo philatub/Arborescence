@@ -1,0 +1,50 @@
+#version 450
+// I420 in and out. Each invocation writes 4 samples, or 16 in UHD mirror mode.
+// Modes 1 and 2 mirror HD and UHD. Mode 3 averages 2x2 samples per UHD plane.
+layout(local_size_x=16,local_size_y=8) in;
+layout(binding=0, std430) readonly buffer Input { uint src[]; };
+layout(binding=1, std430) writeonly buffer Output { uint dst[]; };
+layout(push_constant) uniform Format { uint mode; };
+uint pairMean(uint a,uint b) {
+    uint m=0x00ff00ffu;
+    uint sums=(a&m)+((a>>8)&m)+(b&m)+((b>>8)&m)+0x00020002u;
+    uint rounded=(sums>>2)&m;
+    return (rounded&255u)|(rounded>>8);
+}
+void main() {
+    if(mode==2) {
+        uint x=gl_GlobalInvocationID.x;
+        uint y=gl_GlobalInvocationID.y;
+        if(y>=810u) return;
+        // Each compute row covers four Y lines or eight U/V lines.
+        uint i=(y*960u+x)*4u;
+        uint row=y>=540u ? 480u : 960u;
+        uint j=i+row-4u-2u*(y>=540u ? (x%120u)*4u : (x%240u)*4u);
+        uvec4 v=uvec4(src[j+3],src[j+2],src[j+1],src[j]);
+        v=(v<<24)|((v&0xff00u)<<8)|((v>>8)&0xff00u)|(v>>24);
+        dst[i]=v.x;
+        dst[i+1]=v.y;
+        dst[i+2]=v.z;
+        dst[i+3]=v.w;
+        return;
+    }
+    uint width=480u;
+    uint height=1080u;
+    uint x=gl_GlobalInvocationID.x;
+    uint y=gl_GlobalInvocationID.y;
+    if(y>=height*3/2) return;
+    uint i=y*width+x;
+    // In the chroma planes one workgroup row spans two adjacent lines.
+    if(y>=height) {
+        width/=2;
+        if(x>=width) x-=width;
+    }
+    if(mode==3) {
+        uint j=(i-x)*4+x*2;
+        uint k=j+width*2;
+        dst[i]=pairMean(src[j],src[k]) | (pairMean(src[j+1],src[k+1])<<16);
+    } else {
+        uint v=src[i-x+width-1-x];
+        dst[i]=(v<<24)|((v&0xff00u)<<8)|((v>>8)&0xff00u)|(v>>24);
+    }
+}

@@ -1,6 +1,6 @@
 # Arborescence · Rendu Vulkan plein écran
 
-Essais du 28 décembre 2026 sur la branche expérimentale. Le réglage **Auto** reste le choix initial. Dans **Réception → Rendu**, choisir **Vulkan** pour demander le plein écran en 1920 × 1080 avec le flux principal. La régie Mac, iPhone ou iPad affiche ce choix lorsque la station annonce le module. Une scène mémorise le moteur demandé. La télémétrie indique le moteur retenu et signale tout repli. La présence des fichiers et du chargeur ne garantit pas la création de la surface sur l’écran choisi.
+Première série du 28 décembre 2026 sur la branche expérimentale, avant les [optimisations de réception et d’émission](CAMERA.md). Le réglage **Auto** reste le choix initial. Dans **Réception → Rendu**, choisir **Vulkan** pour demander le plein écran en 1920 × 1080 avec le flux principal. La régie Mac, iPhone ou iPad affiche ce choix lorsque la station annonce le module. Une scène mémorise le moteur demandé. La télémétrie indique le moteur retenu et signale tout repli. La présence des fichiers et du chargeur ne garantit pas la création de la surface sur l’écran choisi.
 
 Le décodeur fournit des images UYVY progressives. Le shader applique une conversion SDR BT.709 en niveaux vidéo. Les entrées 3840 × 2160 sont réduites en 1920 × 1080 par moyenne de blocs de quatre pixels. La cadence HDMI reste celle du bureau. Le test suppose une source NDI conforme à cette colorimétrie. Il ne valide ni le HDR ni l’encodage matériel.
 
@@ -40,7 +40,7 @@ Le retrait simulé du shader a provoqué le repli attendu en OMT 1080p30. Le PC 
 
 ## Reproduire sur des copies de test
 
-Utiliser des copies séparées des clients 0.6.0 inactifs et les prérequis du [banc hors écran](README.md). À la racine du client Pi, ou dans `runtime` sous Windows, placer `pi_app.py`, `pi_station.py`, `ndi_media.py`, `vulkan_display.py`. Conserver sous `experimental/vulkan` le fichier `screen.py`, le shader `convert.spv` et la bibliothèque `convert.so` ou `convert.dll`. Sur Pi, compiler aussi la nouvelle surface Wayland avec `bash pi/build-wayland.sh`. Le pilote Vulkan système est requis.
+Utiliser des copies séparées des clients 0.6.0 inactifs et les prérequis du [banc hors écran](README.md). À la racine du client Pi, ou dans `runtime` sous Windows, placer `pi_app.py`, `pi_station.py`, `ndi_media.py`, `pi_media.py`, `vulkan_camera.py`, `vulkan_display.py`. Sous Windows, actualiser aussi `win_media.py`. Conserver sous `experimental/vulkan` le fichier `screen.py`, les shaders `convert.spv` et `camera.spv` et la bibliothèque `convert.so` ou `convert.dll`. Sur Pi, compiler aussi la nouvelle surface Wayland avec `bash pi/build-wayland.sh`. Le pilote Vulkan système est requis.
 
 Pour préparer les archives depuis le dépôt, compiler les deux cibles avec `build.sh` dans le dossier du banc, puis réunir les deux bibliothèques ARM64 `convert.so` et `wayland.so` dans un dossier. Utiliser le paquet Windows x64 0.6.0 du même dépôt.
 

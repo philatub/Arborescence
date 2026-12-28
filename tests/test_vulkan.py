@@ -12,6 +12,10 @@ class Presentation(unittest.TestCase):
         v = self.v = vk.Vulkan.__new__(vk.Vulkan)
         v.window = v.stall = v.shape = None
         v.ptr = 1
+        v.warmup = False
+        v.mapped = False
+        v.flight = {}
+        v.direct_frames = 0
         v.fallback = False
         v.slot = v.discarded = v.presented = v.dropped = 0
         v.playout = Mock(frames=1)
@@ -56,6 +60,20 @@ class Presentation(unittest.TestCase):
         self.assertEqual(v.pump(), -1)
         self.assertTrue(v.fallback)
         self.assertEqual(v.presented, 0)
+
+    def test_direct_buffer_returned_after_fence(self):
+        v=self.v
+        v.mapped=True
+        self.buf.slot=1
+        v.ready.append((1,self.buf,0))
+        v.lib.available.side_effect=[1,2,1]
+        for expected in [0,0,1]:
+            self.assertEqual(v.pump(),0)
+            self.assertEqual(len(v.free),expected)
+        v.lib.buffer.assert_not_called()
+        v.lib.present.assert_called_once_with(1,1)
+        self.assertIs(v.free[0],self.buf)
+        self.assertEqual(v.direct_frames,1)
 
     def test_source_geometry(self):
         self.assertFalse(self.v.accept_size(1280, 720))

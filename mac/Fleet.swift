@@ -44,6 +44,7 @@ struct CameraCaps: Decodable, Equatable {
 }
 
 struct WireRoute: Decodable {
+    var transform:String?
     var vulkan:Bool?
     var tcpMode:String?
     var address, display, camera, ip: String?
@@ -76,7 +77,13 @@ struct TCPStats: Decodable {
         bytesOut>0 ? 100*Double(bytesRetrans)/Double(bytesOut) : nil
     }
 }
+struct CaptureProcessing: Decodable {
+    let gpu,mode:String
+    let meanMs:Double
+    let mappedInput:Bool
+}
 struct VideoStats: Decodable {
+    var processing:CaptureProcessing?
     let tcp:TCPStats?
     let tcpMode:String?
     let fps,lossPct,sendMs:Double
@@ -88,6 +95,7 @@ struct VideoStats: Decodable {
     let quality:String?
 }
 struct Snapshot: Decodable {
+    var cameraVulkan:Bool?
     var vulkanAvailable:Bool?
     var tcpPacing:Bool?
     var videoOptions:Bool?
@@ -112,6 +120,20 @@ struct Snapshot: Decodable {
 struct Patch: Codable, Equatable {
     var proto="OMT", address="", display="", camera="", ip=""
     var vulkan:Bool?
+    var transform:String?
+    var effect:String {
+        get { transform ?? "direct" }
+        set { transform = newValue=="direct" ? nil : newValue }
+    }
+    var canProcess:Bool {
+        sample=="420" && ((captureWidth==1920 && height==1080) || (captureWidth==3840 && height==2160))
+    }
+    var outputHeight:Int { effect=="hd" ? 1080 : height }
+    var outputWidth:Int { effect=="hd" ? 1920 : captureWidth }
+    func supportsCamera(_ s:Snapshot) -> Bool {
+        effect=="direct" || (s.cameraVulkan==true && canProcess &&
+            (effect=="mirror" || (effect=="hd" && height==2160)))
+    }
     var useVulkan:Bool {
         get { vulkan == true }
         set {
@@ -137,7 +159,7 @@ struct Patch: Codable, Equatable {
     }
     var height=1080, fps=30.0
     var tcpMode:String?
-    var supportsPacing:Bool { proto=="OMT" && captureWidth==3840 && height==2160 && fps==15 }
+    var supportsPacing:Bool { proto=="OMT" && effect != "hd" && captureWidth==3840 && height==2160 && fps==15 }
     var width:Int?
     var format:String?
     var settings:[String:Double]?
@@ -152,7 +174,7 @@ struct Patch: Codable, Equatable {
     var sample:String { sampling ?? samples[0] }
     var target:Double {
         let rates:[Double]
-        switch height {
+        switch outputHeight {
         case 2160...:rates=[200,300,600]
         case 1440...:rates=[120,300,450]
         case 1080...:rates=[86,200,260]
@@ -163,7 +185,7 @@ struct Patch: Codable, Equatable {
     }
     var captureWidth:Int { width ?? [480:640,720:1280,1080:1920,2160:3840][height] ?? 0 }
     mutating func select(_ m:CaptureMode) {
-        sampling=nil; width=m.width; height=m.height; format=m.format.isEmpty ? nil : m.format
+        transform=nil; sampling=nil; width=m.width; height=m.height; format=m.format.isEmpty ? nil : m.format
         if !m.rates.contains(fps) {
             fps=m.rates.min(by:{abs($0-30)<abs($1-30)}) ?? 30
         }
@@ -178,6 +200,7 @@ struct Patch: Codable, Equatable {
     var title=""
     mutating func apply(_ r:WireRoute) {
         proto=r.protocol ?? "OMT"
+        effect=r.transform ?? "direct"
         vulkan=r.vulkan==true ? true : nil
         address=r.address ?? ""; display=r.display ?? ""
         full=r.full ?? true; sync=r.sync ?? false; latency=r.latency
@@ -192,6 +215,7 @@ struct Patch: Codable, Equatable {
             var packet:[String:Any]=["op":"send","lane":3,"protocol":proto,"camera":camera,"ip":ip,
                     "fps":fps,"height":height,"width":captureWidth,"format":format ?? "",
                     "settings":settings ?? [:]]
+            if let transform {packet["transform"]=transform}
             if let sampling {packet["sampling"]=sampling}
             if proto=="OMT" {
                 if let quality {packet["quality"]=quality}
@@ -732,7 +756,7 @@ final class Station:ObservableObject, Identifiable {
         if snapshot.videoOptions != true && (p.preview==true || p.sample=="422" ||
             (p.proto=="OMT" && ((p.quality ?? "SQ") != "SQ" || (p.threads ?? 0) != 0))) { return false }
         if i==2 {
-            guard p.samples.contains(p.sample) else{return false}
+            guard p.supportsCamera(snapshot), p.samples.contains(p.sample) else{return false}
             guard snapshot.cameras[p.camera] != nil,p.proto=="NDI" || snapshot.interfaces.contains(p.ip) else{return false}
             if let caps=snapshot.capture?[p.camera] { return caps.validate(p) }
             return p.format==nil && (p.settings ?? [:]).isEmpty && CaptureMode.legacy.contains {

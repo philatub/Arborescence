@@ -58,3 +58,27 @@ class QtPlayback(unittest.TestCase):
                 self.assertEqual(lane.playout.stats()['queueSamples'],1)
         self.assertEqual(lane.output.update.call_count,len(LATENCIES))
         lane.close()
+
+    @patch('pi_app.camera_vulkan',return_value=True)
+    def test_vulkan_send_profiles(self,available):
+        from pi_app import Lane
+        lane=Lane(0)
+        lane.capabilities={'csi:0':dict(modes=[
+            dict(width=1920,height=1080,format='YUV420',rates=[15,30]),
+            dict(width=3840,height=2160,format='YUV420',rates=[15])])}
+        lane.source.addItem('Test','csi:0')
+        for i in [0,1]:
+            lane.protocol.setCurrentIndex(i)
+            lane.select_capture(dict(height=2160,fps=15,transform='hd'))
+            self.assertEqual(lane.transform.currentIndex(),2)
+            self.assertEqual(lane.mode.currentData()['height'],2160)
+            lane.controls(False)
+            self.assertFalse(lane.transform.isEnabled())
+            lane.controls(True)
+            lane.select_capture(dict(height=1080,fps=30,transform='mirror'))
+            self.assertEqual(lane.transform.currentIndex(),1)
+            with self.assertRaises(ValueError):
+                lane.select_capture(dict(height=1080,fps=30,transform='hd'))
+            lane.select_capture(dict(height=1080,fps=30))
+            self.assertEqual(lane.transform.currentIndex(),0)
+        lane.close()

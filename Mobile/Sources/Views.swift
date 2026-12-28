@@ -420,7 +420,10 @@ struct RoutePanel: View {
             "Réserve", value: patch.reserve == 6 ? "Adaptative" : "\(patch.reserve) im.")
         } else {
           LabeledContent("Caméra", value: c.snapshot.cameras[patch.camera] ?? patch.camera)
-          LabeledContent("Format", value: "\(patch.captureWidth) × \(patch.height)")
+          LabeledContent("Capture", value: "\(patch.captureWidth) × \(patch.height)")
+          if patch.transform != nil {
+            LabeledContent("Émission", value: patch.effect == "hd" ? "Vulkan · 1920 × 1080" : "Vulkan · miroir")
+          }
           LabeledContent("Cadence cible", value: rate(patch.fps) + " i/s")
           if patch.proto == "OMT" {
             LabeledContent("Qualité", value: patch.quality ?? "SQ")
@@ -615,9 +618,19 @@ struct SendSettings: View {
           ForEach(current?.rates ?? [], id: \.self) { Text($0.formatted() + " i/s").tag($0) }
         }
         if p.samples.count > 1 {
-          option("YUV", selection: Binding(get: { p.sample }, set: { p.sampling = $0 })) {
+          option("YUV", selection: Binding(get: { p.sample }, set: { p.sampling = $0; if !p.canProcess {p.transform=nil} })) {
             Text("4:2:0").tag("420")
             Text("4:2:2").tag("422")
+          }
+        }
+        if s.cameraVulkan == true || p.transform != nil {
+          option("Traitement caméra", selection: $p.effect) {
+            Text("Direct").tag("direct")
+            Text("Vulkan · miroir horizontal").tag("mirror").disabled(!p.canProcess || s.cameraVulkan != true)
+            Text("Vulkan · UHD vers 1080p").tag("hd").disabled(!p.canProcess || p.height != 2160 || s.cameraVulkan != true)
+          }
+          if !p.supportsCamera(s) {
+            Text("Profil incompatible · choisir Direct").foregroundStyle(.orange)
           }
         }
         if p.proto == "OMT" {

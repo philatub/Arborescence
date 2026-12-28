@@ -3,6 +3,7 @@ from collections import deque
 import ctypes as C
 from functools import lru_cache
 from pathlib import Path
+import os
 import sys
 import time
 
@@ -16,6 +17,9 @@ SPV = DIR/'convert.spv'
 @lru_cache(maxsize=1)
 def runtime():
     lib = C.CDLL(str(LIB))
+    if hasattr(lib,'ar_display_slots'):
+        lib.open_slots = native(lib,'ar_display_slots',P,I,P,C.c_size_t,P,P,I)
+        lib.slots = native(lib,'ar_slots',I,P)
     lib.open = native(lib, 'ar_display', P, I, P, C.c_size_t, P, P)
     lib.close = native(lib, 'ar_free', None, P)
     lib.available = native(lib, 'ar_available', I, P, I)
@@ -59,6 +63,9 @@ class Vulkan:
         self.shape = None
         self.ready, self.free = deque(), deque()
         self.stall = None
+        self.mapped = False
+        self.flight = {}
+        self.direct_frames = 0
         if hwnd:
             self.handle = hwnd
         else:
@@ -109,33 +116,71 @@ class Vulkan:
         self.fallback = True
         return -1
 
+    def enable_mapping(self):
+        # Keep slot zero for any CPU frames already held by the decoder at startup.
+        # Longer playout queues retain the CPU pool to bound GPU allocations.
+        if self.playout.frames>1 or not hasattr(self.lib,'slots') or os.getenv('ARBO_VK_STAGING'):
+            return
+        count=self.lib.slots(self.ptr)
+        if count!=4:
+            return
+        mapped=deque()
+        for slot in range(1,count):
+            ptr=self.lib.buffer(self.ptr,slot,0)
+            if not ptr:
+                return
+            frame=(C.c_ubyte*(self.pitch*self.rows)).from_address(ptr)
+            frame.slot=slot
+            mapped.append(frame)
+        self.warmup=True
+        self.mapped=True
+        self.free=mapped
+
+    def recycle(self,frame):
+        if not self.mapped or hasattr(frame,'slot'):
+            self.free.append(frame)
+
     def pump(self):
         if self.window:
             status = self.wl.pump(self.window)
             if status:
                 return self.fail() if status<0 or status==3 else status
+        for index in tuple(self.flight):
+            status=self.lib.available(self.ptr,index)
+            frame,submitted=self.flight[index]
+            if status==1:
+                del self.flight[index]
+                self.free.append(frame)
+            elif status!=2 or time.monotonic()-submitted>2:
+                return self.fail()
         if not self.ready:
             return 0
         if not self.ptr:
-            self.ptr = self.lib.open(self.rows//1080, self.code, C.sizeof(self.code),
-                                     self.display, self.handle)
+            args=(self.rows//1080,self.code,C.sizeof(self.code),self.display,self.handle)
+            if self.playout.frames<=1 and hasattr(self.lib,'open_slots') and not os.getenv('ARBO_VK_STAGING'):
+                self.ptr=self.lib.open_slots(*args,4)
+            if not self.ptr:
+                self.ptr=self.lib.open(*args)
             if not self.ptr:
                 return self.fail()
             self.gpu = self.lib.gpu(self.ptr).decode(errors='replace')
+            self.enable_mapping()
         target = self.playout.now()
         if self.ready[0][0] > target:
             return 0
         while len(self.ready)>1 and self.ready[1][0]<=target:
-            self.free.append(self.ready.popleft()[1])
+            self.recycle(self.ready.popleft()[1])
             self.discarded += 1
-        status = self.lib.available(self.ptr, self.slot)
+        frame = self.ready[0][1]
+        slot = getattr(frame,'slot',0 if self.mapped else self.slot)
+        status = self.lib.available(self.ptr,slot)
         if status == 1:
-            dst = self.lib.buffer(self.ptr, self.slot, 0)
-            if not dst:
-                return self.fail()
-            frame = self.ready[0][1]
-            C.memmove(dst, frame, len(frame))
-            status = self.lib.present(self.ptr, self.slot)
+            if not hasattr(frame,'slot'):
+                dst = self.lib.buffer(self.ptr,slot,0)
+                if not dst:
+                    return self.fail()
+                C.memmove(dst, frame, len(frame))
+            status = self.lib.present(self.ptr,slot)
         if status == 2:
             now = time.monotonic()
             if self.stall is None:
@@ -146,7 +191,20 @@ class Vulkan:
         self.stall = None
         _, frame, stamp = self.ready.popleft()
         self.playout.submitted(stamp)
-        self.free.append(frame)
+        if hasattr(frame,'slot'):
+            self.flight[slot]=(frame,time.monotonic())
+            self.direct_frames+=1
+            # A single decoder delivers frames in order. When the first mapped
+            # frame arrives, all earlier heap frames have left the playout queue.
+            if self.warmup and self.lib.available(self.ptr,0)==1:
+                ptr=self.lib.buffer(self.ptr,0,0)
+                if ptr:
+                    spare=(C.c_ubyte*(self.pitch*self.rows)).from_address(ptr)
+                    spare.slot=0
+                    self.free.append(spare)
+                    self.warmup=False
+        else:
+            self.recycle(frame)
         self.presented += 1
         self.slot ^= 1
         return 0

@@ -56,6 +56,14 @@ def has_vulkan():
     return vulkan_display is not None and vulkan_display.supported()
 
 
+def camera_vulkan():
+    try:
+        import vulkan_camera
+    except ModuleNotFoundError:
+        return False
+    return vulkan_camera.supported()
+
+
 def telemetry():
     data = {}
     try:
@@ -191,6 +199,12 @@ class Lane(W.QGroupBox):
             self.quality.setCurrentIndex(1)
             self.threads=combo(['Threads · Auto','1 thread','2 threads','3 threads','4 threads'])
             self.target=W.QLabel()
+            self.transform=combo(['Direct','Vulkan · miroir','Vulkan · UHD → HD'])
+            self.transform.setAccessibleName('Traitement caméra')
+            self.transform.setVisible(camera_vulkan())
+            grid.addWidget(self.transform,2,3)
+            self.transform.currentIndexChanged.connect(self.update_target)
+            self.sampling.currentIndexChanged.connect(self.update_target)
             self.sampling.setAccessibleName('Échantillonnage avant encodage')
             self.quality.setAccessibleName('Profil OMT')
             self.threads.setAccessibleName('Threads d’encodage OMT')
@@ -294,10 +308,16 @@ class Lane(W.QGroupBox):
     def update_target(self,*_):
         m=self.mode.currentData()
         fps=self.rate.currentData()
+        ready=bool(m and self.sampling.currentData()=='420' and
+                   (m['width'],m['height']) in ((1920,1080),(3840,2160)))
+        self.transform.model().item(1).setEnabled(ready)
+        self.transform.model().item(2).setEnabled(ready and m['height']==2160)
+        if not self.transform.model().item(self.transform.currentIndex()).isEnabled():
+            self.transform.setCurrentIndex(0)
         if self.protocol.currentIndex():
             self.target.setText('NDI · Auto')
         elif m and fps:
-            target=omt_target(m['height'],fps,OMT_PROFILES[self.quality.currentIndex()])
+            target=omt_target(1080 if self.transform.currentIndex()==2 else m['height'],fps,OMT_PROFILES[self.quality.currentIndex()])
             self.target.setText(f'≈ {target:.1f} Mbit/s')
         else:
             self.target.clear()
@@ -336,6 +356,10 @@ class Lane(W.QGroupBox):
                 self.mode.setCurrentIndex(i)
                 self.rate.setCurrentIndex(m['rates'].index(fps))
                 self.sampling.setCurrentIndex(sample)
+                effect=['direct','mirror','hd'].index(d.get('transform','direct'))
+                if effect and (not camera_vulkan() or not self.transform.model().item(effect).isEnabled()):
+                    raise ValueError('Traitement Vulkan caméra incompatible avec ce profil')
+                self.transform.setCurrentIndex(effect)
                 return
         raise ValueError('Profil absent de cette source. Actualiser les sources.')
 
@@ -483,6 +507,14 @@ class Lane(W.QGroupBox):
                 worker=(ndi_media.Camera(*args,sampling=sample) if ndi else
                         Camera(self.screen.currentData(),6510,*args,quality=OMT_PROFILES[self.quality.currentIndex()],
                                threads=self.threads.currentIndex(),sampling=sample,tcp_mode=tcp_mode))
+                worker.transform=['direct','mirror','hd'][self.transform.currentIndex()]
+                if worker.transform!='direct':
+                    try:
+                        from vulkan_camera import configure
+                        configure(worker)
+                    except Exception:
+                        worker.stop()
+                        raise
             self.job=Job(worker,self)
             self.job.done.connect(self.finish)
             self.job.note.connect(self.state.setText)
@@ -495,7 +527,7 @@ class Lane(W.QGroupBox):
             self.finish('Erreur · '+str(e))
 
     def controls(self,on):
-        for widget in [self.protocol,self.source,self.screen,self.mode]+([self.latency,self.sync,self.preview,self.engine] if self.n else [self.name,self.rate,self.quality,self.threads,self.sampling]):
+        for widget in [self.protocol,self.source,self.screen,self.mode]+([self.latency,self.sync,self.preview,self.engine] if self.n else [self.name,self.rate,self.quality,self.threads,self.sampling,self.transform]):
             widget.setEnabled(on)
         if on and self.n and LATENCIES[self.latency.currentIndex()]==AUTO_CAP:
             self.sync.setEnabled(False)
@@ -763,6 +795,7 @@ class Console(W.QWidget):
                lanes=[dict(active=bool(lane.job),state=lane.state.text()) for lane in self.lanes])
         d['capture']=tx.capabilities
         d['vulkanAvailable']=has_vulkan()
+        d['cameraVulkan']=camera_vulkan()
         d['videoOptions']=True
         d['adaptivePlayout']=True
         if sys.platform=='win32':
