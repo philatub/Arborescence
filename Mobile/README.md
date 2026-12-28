@@ -43,3 +43,15 @@ La connexion mobile nécessite un compte autorisé à se connecter par mot de pa
 Ouvrir `Mobile/Arborescence.xcodeproj`, sélectionner le schéma **Arborescence** et choisir un simulateur ou un appareil iOS ou iPadOS 17 ou ultérieur. Pour installer sur un appareil, choisir l’équipe de signature dans Xcode. Conserver `mac/Fleet.swift` à côté du dossier Mobile dans son répertoire mac. Ce fichier partage les messages de commande et la découverte Bonjour avec la régie Mac. Les composants spécifiques à macOS sont exclus de la compilation mobile.
 
 Swift Package Manager résout SwiftNIO et SwiftNIO SSH aux versions consignées dans le projet. En simulation Debug, les arguments de lancement `-demo` et `-demo -send` ouvrent directement les exemples de réception et de capture.
+
+## Commandes et rafraîchissement
+
+Depuis la compilation 2, le bouton de la voie reste au-dessus de ses réglages. La relève des statistiques toutes les deux secondes laisse les commandes disponibles. Un appui pendant cette relève est conservé jusqu’à la réponse du client. L’état **Arrêt en cours…** reste affiché pendant que la station libère la voie. Si l’arrêt reste sans confirmation, vérifier l’état remonté par la station avant de réessayer.
+
+Pour vérifier le comportement hors ligne depuis la racine du dépôt sur Mac, exécuter `bash Mobile/Tests/run.sh`. Le test remplace SSH par un relais local simulé et couvre le double appui, les statistiques, les réponses différées, une commande concurrente, l’erreur et la déconnexion.
+
+## Visionnage dans une autre application
+
+La liste des sources de la télécommande est celle de la station sélectionnée. Un lecteur vidéo ouvert sur l’iPhone ou l’iPad effectue sa propre découverte. Dans **Réglages → Confidentialité et sécurité → Réseau local**, vérifier l’accès du lecteur concerné.
+
+Pour tester une caméra, activer **SEND** et garder l’émission active pendant toute la sélection. **En attente** signifie que l’émetteur attend une demande vidéo. En OMT, le serveur actuel d’Arborescence accepte un seul abonnement vidéo à la fois. Fermer d’abord le lecteur du Mac. Cette limite intervient lors de l’abonnement et ne fait pas disparaître l’annonce Bonjour. En NDI, choisir un lecteur compatible avec le format pleine bande passante. Distinguer une source absente de la liste d’une source visible qui reste sans image.

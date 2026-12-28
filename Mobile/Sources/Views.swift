@@ -328,13 +328,7 @@ struct Dashboard: View {
         Text(platform(c.entry.windows == true) + " · " + (c.snapshot.version ?? "—"))
           .foregroundStyle(.secondary)
       }.font(.subheadline)
-      HStack {
-        metric("CPU", c.snapshot.cpu, "%")
-        Divider()
-        metric("Reçu", c.snapshot.rx, "Mbit/s")
-        Divider()
-        metric("Émis", c.snapshot.tx, "Mbit/s")
-      }
+      StationMeters(c: c)
       ForEach(0..<3, id: \.self) { i in
         let l = c.snapshot.lanes[i]
         Button {
@@ -352,10 +346,23 @@ struct Dashboard: View {
       }
     }.instrument()
   }
+}
+
+private struct StationMeters: View {
+  let c: Client
+  var body: some View {
+    HStack {
+      metric("CPU", c.telemetry.cpu, "%")
+      Divider()
+      metric("Reçu", c.telemetry.rx, "Mbit/s")
+      Divider()
+      metric("Émis", c.telemetry.tx, "Mbit/s")
+    }
+  }
   func metric(_ key: String, _ n: Double?, _ unit: String) -> some View {
     VStack(alignment: .leading, spacing: 3) {
       Text(key).font(.caption).foregroundStyle(.secondary)
-      Text(rate(n)).font(.title3.bold().monospacedDigit()).minimumScaleFactor(0.7)
+      Text(rate(n)).font(.title3.bold().monospacedDigit()).lineLimit(1).minimumScaleFactor(0.7)
       Text(unit).font(.caption2).foregroundStyle(.secondary)
     }.frame(maxWidth: .infinity, alignment: .leading)
   }
@@ -367,20 +374,32 @@ struct RoutePanel: View {
   @Binding var patch: Patch
   @State private var stop = false
   var live: Bool { c.snapshot.lanes[i].active }
+  var busy: Bool { c.actionLane == i + 1 }
+  var actionText: String {
+    if busy { return c.action == "stop" ? "Arrêt en cours…" : "Démarrage…" }
+    if live { return i == 2 ? "Arrêter l’émission" : "Arrêter la réception" }
+    return i == 2 ? "Émettre" : "Recevoir"
+  }
   var body: some View {
     VStack(alignment: .leading, spacing: 16) {
       Label(
         i == 2 ? "Capture et émission" : "Réception \(i+1)",
         systemImage: i == 2 ? "video" : "display"
       ).font(.headline)
-      Text(c.snapshot.lanes[i].state).foregroundStyle(.secondary).font(.subheadline)
+      Button {
+        if live { stop = true } else { c.start(i) }
+      } label: {
+        Label(actionText, systemImage: busy ? "hourglass" : live ? "stop.fill" : "play.fill")
+          .frame(maxWidth: .infinity, minHeight: 26)
+      }
+      .buttonStyle(.borderedProminent)
+      .controlSize(.large)
+      .tint(live ? Color(red: 0.75, green: 0.11, blue: 0.16) : .mint)
+      .foregroundStyle(live ? Color.white : sea)
+      .disabled(live ? c.pending : !c.allowed(i))
+      .accessibilityIdentifier("lane-action-\(i+1)")
+      LaneStatus(c: c, i: i)
       if live {
-        Button(role: .destructive) {
-          stop = true
-        } label: {
-          Label(i == 2 ? "Arrêter l’émission" : "Arrêter la réception", systemImage: "stop.fill")
-            .frame(maxWidth: .infinity)
-        }.buttonStyle(.bordered).tint(.red).controlSize(.large).disabled(c.pending)
         LabeledContent("Protocole", value: patch.proto)
         if i < 2 {
           LabeledContent("Source", value: c.snapshot.sources[patch.address] ?? patch.address)
@@ -427,25 +446,7 @@ struct RoutePanel: View {
         Controls(c: c, p: $patch, caps: caps, live: live).id(patch.camera + String(live))
       }
       if live {
-        if i < 2, let ms = c.snapshot.lanes[i].queueMs {
-          Text("Attente médiane · " + rate(ms) + " ms").font(.subheadline)
-        }
-        if i == 2, let v = c.snapshot.videoStats {
-          Text(rate(v.fps) + " i/s · " + (v.mbps.map { rate($0) + " Mbit/s" } ?? "NDI"))
-            .monospacedDigit()
-          if let tcp = v.tcp {
-            Text("TCP · " + rate(Double(tcp.rttUs) / 1000) + " ms aller-retour").font(.subheadline)
-            Text("\(tcp.bytesRetrans) octets retransmis · \(tcp.timeoutEpisodes) expirations").font(
-              .caption)
-          }
-        }
-      } else {
-        Button {
-          c.start(i)
-        } label: {
-          Label(i == 2 ? "Émettre" : "Recevoir", systemImage: "play.fill").frame(
-            maxWidth: .infinity)
-        }.buttonStyle(.borderedProminent).controlSize(.large).disabled(!c.allowed(i))
+        LaneMeasurements(c: c, i: i)
       }
     }.instrument()
       .confirmationDialog(
@@ -459,6 +460,43 @@ struct RoutePanel: View {
       .onDisappear { c.persist() }
   }
 }
+private struct LaneStatus: View {
+  let c: Client
+  let i: Int
+  var body: some View {
+    Text(c.telemetry.lanes[i].state)
+      .font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+      .lineLimit(2, reservesSpace: true)
+      .frame(maxWidth: .infinity, alignment: .leading)
+  }
+}
+
+private struct LaneMeasurements: View {
+  let c: Client
+  let i: Int
+  var body: some View {
+    if i < 2, let ms = c.telemetry.lanes[i].queueMs {
+      Text("Attente médiane · " + rate(ms) + " ms").font(.subheadline)
+    }
+    if i == 2, let v = c.telemetry.videoStats {
+      Text(rate(v.fps) + " i/s · " + (v.mbps.map { rate($0) + " Mbit/s" } ?? "NDI"))
+        .monospacedDigit()
+      if let tcp = v.tcp {
+        Text("TCP · " + rate(Double(tcp.rttUs) / 1000) + " ms aller-retour").font(.subheadline)
+        Text("\(tcp.bytesRetrans) octets retransmis · \(tcp.timeoutEpisodes) expirations").font(
+          .caption)
+      }
+    }
+  }
+}
+
+private struct CameraResult: View {
+  let c: Client
+  var body: some View {
+    if let result = c.telemetry.captureResult { Text(result).font(.caption) }
+  }
+}
+
 private func option<V: Hashable, Content: View>(
   _ title: String, selection: Binding<V>, @ViewBuilder content: () -> Content
 ) -> some View {
@@ -634,7 +672,7 @@ struct Controls: View {
             c.command(["op": "adjust", "camera": p.camera, "settings": edits])
             edits = [:]
           }.disabled(edits.isEmpty || c.pending)
-          if let result = c.snapshot.captureResult { Text(result).font(.caption) }
+          CameraResult(c: c)
         } else {
           Button("Retirer les consignes") { p.settings = nil }
         }

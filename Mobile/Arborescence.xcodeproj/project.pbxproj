@@ -99,7 +99,7 @@
 				<key>MARKETING_VERSION</key>
 				<string>0.5.0</string>
 				<key>CURRENT_PROJECT_VERSION</key>
-				<string>1</string>
+				<string>2</string>
 				<key>LD_RUNPATH_SEARCH_PATHS</key>
 				<string>$(inherited) @executable_path/Frameworks</string>
 				<key>SWIFT_ACTIVE_COMPILATION_CONDITIONS</key>
@@ -135,7 +135,7 @@
 				<key>MARKETING_VERSION</key>
 				<string>0.5.0</string>
 				<key>CURRENT_PROJECT_VERSION</key>
-				<string>1</string>
+				<string>2</string>
 				<key>LD_RUNPATH_SEARCH_PATHS</key>
 				<string>$(inherited) @executable_path/Frameworks</string>
 				<key>SWIFT_COMPILATION_MODE</key>

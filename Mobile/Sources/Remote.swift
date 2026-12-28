@@ -23,7 +23,16 @@ enum StateOfLink: String {
   var state = StateOfLink.offline
   var message = ""
   var candidate = ""
-  var pending = false
+  // Only user actions lock controls. A status packet never invalidates the buttons.
+  private(set) var action: String?
+  private(set) var actionLane: Int?
+  var pending: Bool { action != nil }
+  @ObservationIgnored private var inFlight = false
+  @ObservationIgnored private var queued: [String: Any]?
+  @ObservationIgnored private var waitForStop: Task<Void, Never>?
+  @ObservationIgnored private var stopLimit = Date.distantFuture
+  private(set) var readings = Snapshot()
+  var telemetry: Snapshot { demo ? snapshot : readings }
   var patches = [Patch(), Patch(), Patch()]
   var demo = false
   @ObservationIgnored var save: () -> Void = {}
@@ -80,7 +89,8 @@ enum StateOfLink: String {
     control = nil
     session?.close()
     temporary = nil
-    pending = false
+    inFlight = false
+    finishAction()
     state = .offline
     retry = .distantFuture
     deadline = .distantFuture
@@ -138,7 +148,8 @@ enum StateOfLink: String {
         return
       }
       let first = !online
-      pending = false
+      guard inFlight else { return }
+      inFlight = false
       deadline = .distantFuture
       interval = 3
       if first {
@@ -150,21 +161,68 @@ enum StateOfLink: String {
         }
         temporary = nil
       }
-      let previous = patches
+      var updated = patches
       for i in 0..<3 {
         if s.lanes[i].active, let route = s.lanes[i].route {
-          patches[i].apply(route)
-        } else if i < 2 && patches[i].display.isEmpty && s.screens.indices.contains(i) {
-          patches[i].display = s.screens[i]
-        } else if i == 2 && patches[i].ip.isEmpty && s.interfaces.count == 1 {
-          patches[i].ip = s.interfaces[0]
+          updated[i].apply(route)
+        } else if i < 2 && updated[i].display.isEmpty && s.screens.indices.contains(i) {
+          updated[i].display = s.screens[i]
+        } else if i == 2 && updated[i].ip.isEmpty && s.interfaces.count == 1 {
+          updated[i].ip = s.interfaces[0]
         }
       }
-      state = .online
-      snapshot = s
-      if !s.error.isEmpty { message = s.error }
-      if first || previous != patches { persist() }
+      let routingChanged = updated != patches
+      if routingChanged { patches = updated }
+      if first { state = .online }
+      readings = s
+      if first || routingChanged || !snapshot.sameControls(as: s) { snapshot = s }
+      if first || routingChanged { persist() }
+      if !s.error.isEmpty {
+        message = s.error
+        finishAction()
+        return
+      }
+      // A tap during a poll must wait for that response, without being acknowledged by it.
+      if let request = queued {
+        queued = nil
+        if let n = actionLane {
+          let live = s.lanes[n - 1].active
+          if live == (action != "stop") {
+            finishAction()
+            return
+          }
+          if action == "stop" && routingChanged && updated[n - 1] != routeAtTap {
+            message = "La voie a changé. Vérifier la source avant de l’arrêter."
+            finishAction()
+            return
+          }
+        }
+        transmit(request)
+      } else if action == "stop", let n = actionLane, s.lanes[n - 1].active {
+        // Both stations acknowledge stop before the capture thread has necessarily exited.
+        if Date() >= stopLimit || updated[n - 1] != routeAtTap {
+          message = "Arrêt non confirmé. Vérifier la voie sur la station."
+          finishAction()
+        } else {
+          waitForStop = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+            guard let self, self.online, self.action == "stop", !self.inFlight else { return }
+            self.transmit(["op": "status"])
+          }
+        }
+      } else if pending {
+        finishAction()
+      }
     }
+  }
+  @ObservationIgnored private var routeAtTap: Patch?
+  private func finishAction() {
+    waitForStop?.cancel()
+    waitForStop = nil
+    action = nil
+    actionLane = nil
+    routeAtTap = nil
+    queued = nil
   }
   func acceptKey() {
     guard state == .verify, !candidate.isEmpty else { return }
@@ -189,13 +247,17 @@ enum StateOfLink: String {
       connect()
       return
     }
-    if online && !pending { transmit(["op": "status"]) }
+    if online && !pending && !inFlight { transmit(["op": "status"]) }
   }
   private func transmit(_ request: [String: Any]) {
-    guard let control, !pending, let data = try? JSONSerialization.data(withJSONObject: request),
+    guard let control, !inFlight, let data = try? JSONSerialization.data(withJSONObject: request),
       data.count < 65536
-    else { return }
-    pending = true
+    else {
+      message = "Envoi de la commande impossible."
+      finishAction()
+      return
+    }
+    inFlight = true
     deadline = Date().addingTimeInterval(12)
     SSHLink.send(data, to: control)
   }
@@ -216,7 +278,14 @@ enum StateOfLink: String {
       if op == "clear" { snapshot.startup = [] }
       return
     }
-    transmit(request)
+    if let n = request["lane"] as? Int {
+      guard (1...3).contains(n) else { return }
+      actionLane = n
+      routeAtTap = patches[n - 1]
+    }
+    action = op
+    if op == "stop" { stopLimit = Date().addingTimeInterval(6) }
+    if inFlight { queued = request } else { transmit(request) }
   }
   func allowed(_ i: Int) -> Bool {
     guard online, !pending, !snapshot.lanes[i].active else { return false }
@@ -368,5 +437,16 @@ enum StateOfLink: String {
       c.persist()
       c.close()
     }
+  }
+}
+
+// High-frequency statistics are observed only in the dedicated readouts.
+extension Snapshot {
+  fileprivate func sameControls(as other: Snapshot) -> Bool {
+    lanes.map(\.active) == other.lanes.map(\.active)
+      && version == other.version && sources == other.sources && screens == other.screens
+      && cameras == other.cameras && capture == other.capture && interfaces == other.interfaces
+      && ndi == other.ndi && ndiReady == other.ndiReady && tcpPacing == other.tcpPacing
+      && adaptivePlayout == other.adaptivePlayout && startup?.count == other.startup?.count
   }
 }
