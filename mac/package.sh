@@ -13,10 +13,10 @@ fi
 mkdir -p "$app/Contents/MacOS" "$res"
 cp mac/Info.plist "$app/Contents/"
 cp build/Regie "$app/Contents/MacOS/Arborescence"
-cp build/ArboAsk build/Arborescence.icns LICENSE "$res/"
+cp build/ArboAsk build/Arborescence.icns build/VMX.txt LICENSE "$res/"
 COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata -cf "$res/station.tar" \
     pi/{station,remote,installer,update,compile,build-wayland}.sh pi/wayland.c \
-    pi_station.py pi_app.py pi_media.py pi_display.py ndi_media.py common.py bridge.py codec.cpp
+    pi_station.py pi_app.py pi_media.py pi_display.py ndi_media.py common.py bridge.py codec.cpp vulkan_{camera,display}.py
 codesign --force --sign "$identity" "$res/ArboAsk"
 # Finder metadata on a previously built Dropbox bundle prevents signing.
 if xattr -p com.apple.FinderInfo "$app" >/dev/null 2>&1; then xattr -d com.apple.FinderInfo "$app"; fi

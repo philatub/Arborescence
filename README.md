@@ -6,9 +6,15 @@ Prototype libre de vidéoprojection distribuée. Un Mac publie des images indép
 
 **Le prototype démarre en 1080p30.** Avec deux écrans 1080p60 et une liaison entièrement filaire, le Pi 4 a présenté deux mires détaillées OMT puis NDI à 30 i/s pendant 30 s via DMA-BUF. Avec deux entrées OMT et le retour caméra CSI en OMT, le Pi a tenu 30 i/s sur les trois flux pendant deux minutes. Le lecteur peut ajuster le décalage relatif des deux sorties sur les sources OMT horodatées par Arborescence. La validation longue durée et la mesure optique restent à faire. Les essais ont repris après une interruption du stockage USB dont la cause reste indéterminée. [Mesures et protocole](ESSAIS.md).
 
-## Version 0.6.0 · Diffusion et diagnostic réseau
+## Version expérimentale 0.7.0 · Multiview Metal
 
-Les régies Mac, iPhone et iPad affichent la version 0.6.0, compilation 41. Les stations Windows et Raspberry Pi signalent la version 0.6.0.
+Les régies Mac, iPhone et iPad portent le numéro de compilation 42. Les stations Windows et Raspberry Pi annoncent la version 0.7.0. Les applications mobiles restent des télécommandes.
+
+Dans la régie Mac, démarrer les deux émissions en 3 840 × 2 160 à 15 i/s progressif, puis ouvrir **Multiview → Actualiser**. Choisir le protocole et la source de chaque voie, puis **Ouvrir l’aperçu**. Le bouton d’agrandissement isole une voie sans couper la seconde. **Arrêter l’aperçu** libère les lecteurs du Mac et laisse les stations émettre.
+
+[Mode d’emploi, mesures sur les deux caméras et limites du multiview](experimental/vulkan/MULTIVIEW.md) · [Détail par minute](experimental/vulkan/multiview.tsv)
+
+## Diffusion et diagnostic réseau
 
 **Une caméra OMT, plusieurs lecteurs.** Activer SEND puis choisir la même source sur chaque lecteur. La station capture et compresse chaque image une seule fois. La passerelle Mac utilise le même principe. Chaque connexion TCP transmet sa propre copie du flux compressé. Deux lecteurs à 80 Mbit/s chacun demandent donc environ 160 Mbit/s au départ de la station, hors surcoût réseau. Les 24 connexions TCP possibles par émetteur incluent les sessions de métadonnées. Le nombre de lecteurs utilisables dépend de la liaison et des machines.
 
@@ -39,7 +45,7 @@ Pour afficher le bureau sans lancer la régie, utiliser [Bureaux LAN](mac/Bureau
 
 ## Piloter une capture depuis la régie Mac
 
-Avec la version 0.6.0 sur le Mac et la station, ouvrir **Stations → Flux vidéo → SEND · Capture**. Après branchement, cliquer sur **Actualiser**. Choisir la source, puis **Définition et format** et **Cadence**. Le format décrit la liaison entre le périphérique et la station. Le choix OMT ou NDI concerne l’envoi sur le réseau. À définition identique, la cadence disponible peut changer entre MJPEG et YUYV422.
+À partir de la version 0.6.0 sur le Mac et la station, ouvrir **Stations → Flux vidéo → SEND · Capture**. Après branchement, cliquer sur **Actualiser**. Choisir la source, puis **Définition et format** et **Cadence**. Le format décrit la liaison entre le périphérique et la station. Le choix OMT ou NDI concerne l’envoi sur le réseau. À définition identique, la cadence disponible peut changer entre MJPEG et YUYV422.
 
 - Sur le Pi, les caméras CSI utilisent les capacités de Picamera2. Les modes de sortie sont calculés à partir des modes du capteur. Pour les périphériques USB, la station lit les modes discrets et les réglages V4L2.
 - Sur Windows, les cadences proposées sont des valeurs usuelles dans les plages DirectShow et leurs bornes. Une plage annoncée ne garantit pas la cadence réelle. Vérifier le compteur pendant l’émission avec un récepteur connecté.
@@ -51,7 +57,7 @@ Le réglage manuel de la pose ou du gain CSI coupe l’exposition automatique. L
 
 La régie demande les capacités et envoie les réglages par la session SSH de la station. La vidéo circule directement entre émetteur et récepteur. Les commandes OSC du superviseur Mac décrites plus bas restent limitées au choix noir, source et mire.
 
-## Qualité et débit de la caméra en 0.6.0
+## Qualité et débit de la caméra
 
 Dans **Stations → Flux vidéo → SEND · Capture**, choisir le format d’entrée, la cadence et l’échantillonnage YUV avant d’émettre. La station Pi ou Windows propose aussi ces choix en local. Pour changer le profil, arrêter la voie SEND. La source apparaît sur le réseau dès l’activation. La caméra ne démarre qu’à la connexion d’un récepteur.
 

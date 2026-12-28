@@ -3,6 +3,8 @@ import AppKit
 
 final class Delegate:NSObject,NSApplicationDelegate {
     let fleet=Fleet()
+    let monitor=Monitor()
+    var measuring=false
     var window:NSWindow!
     func applicationDidFinishLaunching(_ notification:Notification) {
         let menu=NSMenu()
@@ -24,19 +26,21 @@ final class Delegate:NSObject,NSApplicationDelegate {
         win.addItem(withTitle:"Fermer",action:#selector(NSWindow.performClose(_:)),keyEquivalent:"w")
         NSApp.windowsMenu=win;NSApp.mainMenu=menu
         let args=Array(CommandLine.arguments.dropFirst())
-        fleet.start(args)
-        window=NSWindow(contentViewController:NSHostingController(rootView:Dashboard().environmentObject(fleet)))
+        measuring=args.first=="--measure-pair"
+        if measuring {fleet.page="multiview"} else {fleet.start(args)}
+        window=NSWindow(contentViewController:NSHostingController(rootView:Dashboard(monitor:monitor).environmentObject(fleet)))
         window.styleMask=[.titled,.resizable,.closable,.miniaturizable]
         window.title="Arborescence"
         window.setContentSize(NSSize(width:1170,height:775))
         window.center()
-        window.setFrameAutosaveName("Arborescence.main")
+        if !measuring {window.setFrameAutosaveName("Arborescence.main")}
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps:true)
+        if measuring {monitor.measure(args)}
     }
-    func applicationDidBecomeActive(_ notification:Notification){fleet.bonjour.restart()}
+    func applicationDidBecomeActive(_ notification:Notification){if !measuring {fleet.bonjour.restart()}}
     func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication)->Bool {true}
-    func applicationWillTerminate(_ notification:Notification){fleet.quit()}
+    func applicationWillTerminate(_ notification:Notification){monitor.stop(); if !measuring {fleet.quit()}}
 }
 signal(SIGPIPE,SIG_IGN)
 let app=NSApplication.shared

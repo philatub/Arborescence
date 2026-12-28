@@ -185,9 +185,11 @@ struct Scenes:View {
 }
 
 struct Dashboard:View {
+    let monitor:Monitor
     @EnvironmentObject var f:Fleet
     var nav:[(String,String,String)] {[
         ("overview","Vue générale","rectangle.grid.2x2"),
+        ("multiview","Multiview","rectangle.split.2x1"),
         ("sources","Sources vidéo","dot.radiowaves.left.and.right"),
         ("matrix","Matrice de routage","arrow.triangle.branch"),
         ("sync","Synchronisation","waveform.path.ecg"),
@@ -276,6 +278,7 @@ struct Dashboard:View {
                     VStack(alignment:.leading,spacing:14){
                         if !f.warning.isEmpty { Text(f.warning).foregroundStyle(.orange) }
                         switch f.page {
+                        case "multiview":MultiviewPage(monitor:monitor)
                         case "sources":Sources()
                         case "matrix":Routing()
                         case "sync":SyncPage()

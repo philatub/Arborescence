@@ -321,7 +321,7 @@ enum StateOfLink: String {
     s.snapshot.cpu = windows ? 24 : 38
     s.snapshot.rx = windows ? 0 : 84
     s.snapshot.tx = windows ? 154 : 0
-    s.snapshot.version = "0.6.0"
+    s.snapshot.version = "0.7.0"
     s.snapshot.sources = ["192.0.2.1:6501": "Scène · Jardin", "192.0.2.1:6502": "Scène · Cour"]
     s.snapshot.ndi = ["Studio (Caméra)", "Scène (Fond)"]
     s.snapshot.interfaces = ["192.0.2.2"]

@@ -2,6 +2,8 @@
 
 Pour le moteur intégré aux clients et à la régie, voir [Rendu plein écran](AFFICHAGE.md) puis [Caméras et réception optimisée](CAMERA.md).
 
+[Multiview intégré à la régie Mac 0.7.0](MULTIVIEW.md) · [Relevé des deux voies](multiview.tsv)
+
 [Double réception Metal, synchronisation commune et TCP adaptatif](METAL.md) · [Détail par minute](metal.tsv)
 
 [Deux caméras 4K15 sur Mac pendant dix minutes par protocole](DUO.md) · [Détail par minute](duo.tsv)

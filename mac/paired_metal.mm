@@ -2,6 +2,7 @@
 // The Python bridge recycles a slot only after its command has completed.
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
+#import <QuartzCore/CAMetalLayer.h>
 #include <array>
 #include <memory>
 
@@ -27,12 +28,23 @@ kernel void pair709(device const uchar4 *left [[buffer(0)]],
     dst.write(rgb(a.y,a.x-128,a.z-128),xy,p.z);
     dst.write(rgb(a.w,a.x-128,a.z-128),xy+uint2(1,0),p.z);
 }
+struct Vertex { float4 pos [[position]]; float2 uv; };
+vertex Vertex previewVertex(uint id [[vertex_id]]) {
+    float2 uv=float2((id<<1)&2,id&2);
+    return { float4(uv.x*2-1,1-uv.y*2,0,1),uv };
+}
+fragment float4 previewFragment(Vertex v [[stage_in]],texture2d_array<float> video [[texture(0)]],
+                                constant uint &layer [[buffer(0)]]) {
+    constexpr sampler filtering(filter::linear,address::clamp_to_edge);
+    return video.sample(filtering,v.uv,layer);
+}
 )metal";
 struct Pair {
     id<MTLDevice> dev;
     id<MTLCommandQueue> queue;
     id<MTLComputePipelineState> kernel;
     id<MTLTexture> output;
+    id<MTLRenderPipelineState> preview;
     std::array<id<MTLBuffer>,N> slots;
 };
 }
@@ -52,6 +64,12 @@ extern "C" void *pair_open() {
             NSLog(@"Arborescence Metal: %@",err);
             return nullptr;
         }
+        auto render=[MTLRenderPipelineDescriptor new];
+        render.vertexFunction=[lib newFunctionWithName:@"previewVertex"];
+        render.fragmentFunction=[lib newFunctionWithName:@"previewFragment"];
+        render.colorAttachments[0].pixelFormat=MTLPixelFormatBGRA8Unorm;
+        p->preview=[p->dev newRenderPipelineStateWithDescriptor:render error:&err];
+        if (!p->preview) { NSLog(@"Metal preview: %@",err); return nullptr; }
         auto desc=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
                                                                    width:W height:H mipmapped:NO];
         desc.textureType=MTLTextureType2DArray;
@@ -102,3 +120,24 @@ extern "C" bool pair_check_pixels(Pair *p,int layer,int y,void *dst) {
     return true;
 }
 extern "C" void pair_close(Pair *p) {delete p;}
+
+// Same serial Metal queue as the decoder. No readback or CPU scaling.
+extern "C" bool pair_present(Pair *p,uint32_t layer,void *opaque) {
+    if (!p || layer>1 || !opaque) return false;
+    id<CAMetalDrawable> drawable=(__bridge id<CAMetalDrawable>)opaque;
+    auto pass=[MTLRenderPassDescriptor renderPassDescriptor];
+    pass.colorAttachments[0].texture=drawable.texture;
+    pass.colorAttachments[0].loadAction=MTLLoadActionDontCare;
+    pass.colorAttachments[0].storeAction=MTLStoreActionStore;
+    auto job=[p->queue commandBuffer];
+    auto enc=[job renderCommandEncoderWithDescriptor:pass];
+    if (!enc) return false;
+    [enc setRenderPipelineState:p->preview];
+    [enc setFragmentTexture:p->output atIndex:0];
+    [enc setFragmentBytes:&layer length:sizeof(layer) atIndex:0];
+    [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    [enc endEncoding];
+    [job presentDrawable:drawable];
+    [job commit];
+    return true;
+}
