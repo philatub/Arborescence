@@ -326,7 +326,7 @@ struct VideoOptions:View {
                 .help("Débit vidéo VMX hors réseau. Les pertes CSI sont relevées par numéro de séquence. Sur USB, le déficit est estimé par rapport à la cadence demandée.")
                 if let tcp=v.tcp, p.proto=="OMT" {
                     HStack(spacing:16) {
-                        Text(["spread":"TCP · 32 Kio","balanced":"TCP · 16 Kio","paced":"TCP · 8 Kio"][v.tcpMode ?? ""] ?? "TCP · direct")
+                        Text(["adaptive":"TCP · adaptatif","spread":"TCP · 32 Kio","balanced":"TCP · 16 Kio","paced":"TCP · 8 Kio"][v.tcpMode ?? ""] ?? "TCP · direct")
                         Text("Aller-retour "+number(Double(tcp.rttUs)/1000)+" ms")
                         if let ratio=tcp.retransmittedPercent {
                             Text("Retransmis "+String(format:"%.3f",ratio).replacingOccurrences(of:".",with:",")+" %")
@@ -415,10 +415,17 @@ struct CameraRow:View {
                         }
                     }
                     VideoOptions(p:$p,locked:locked,stats:s.snapshot.videoStats,profiles:profiles)
-                    if s.snapshot.tcpPacing==true && p.supportsPacing {
+                    if !p.supportsTCP(s.snapshot) {
+                        Button("TCP adaptatif indisponible · revenir en automatique") {
+                            p.tcpMode=nil
+                        }.disabled(locked)
+                    } else if s.snapshot.tcpPacing==true && p.supportsPacing {
                         Picker("Envoi TCP",selection:$p.tcpMode) {
                             Text("Automatique").tag(String?.none)
                             Text("Direct").tag(Optional("direct"))
+                            if s.snapshot.tcpAdaptive == true {
+                                Text("Adaptatif · selon le réseau").tag(Optional("adaptive"))
+                            }
                             Text("Espacé · 32 Kio").tag(Optional("spread"))
                             Text("Espacé · 16 Kio").tag(Optional("balanced"))
                             Text("Espacé · 8 Kio").tag(Optional("paced"))

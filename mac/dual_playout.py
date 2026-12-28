@@ -25,12 +25,12 @@ class _Playout(Playout):
 class Queue:
     """Single writer and single reader. Ownership transfers at submit/release."""
 
-    def __init__(self, frames, width=3840, height=2160):
+    def __init__(self, frames, width=3840, height=2160, slots=None):
         self.clock = _Playout(frames)
         self.row = width * 2
         self.height = height
         # Also allow a frame being decoded, one in the callback and burst headroom.
-        self.free = [C.create_string_buffer(self.row * height) for _ in range(frames + 3)]
+        self.free = list(slots) if slots is not None else [C.create_string_buffer(self.row * height) for _ in range(frames + 3)]
         self.lock = threading.Lock()
         self.pending = deque()
         self.overflow = []

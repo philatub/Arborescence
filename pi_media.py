@@ -486,7 +486,7 @@ TCP_BLOCKS={'spread':32768,'balanced':16384,'paced':8192}
 def tcp_policy(width,height,fps,quality,mode):
     eligible=sys.platform=='win32' and (width,height,fps)==(3840,2160,15)
     if mode is not None:
-        if not eligible or mode not in ('direct',*TCP_BLOCKS):
+        if not eligible or mode not in ('direct','adaptive',*TCP_BLOCKS):
             raise ValueError('Mode TCP réservé à OMT UHD 15 i/s sous Windows')
         return mode
     if not eligible:
@@ -515,6 +515,80 @@ def write_payload(sock,data,paced):
             elif remaining < -interval:
                 due=time.monotonic()
         sock.sendall(data[pos:pos+block])
+
+
+class AdaptiveTCP:
+    """One controller per Windows subscriber, used by that socket's writer only."""
+
+    def __init__(self):
+        self.target_ms=24
+        self.last=None
+        self.next_probe=0.
+        self.clean=0
+        self.changes=0
+        self.slow_writes=0
+        self.block=16384
+        self.samples=0
+
+    def observe(self, sample):
+        if not sample:
+            return
+        prev,self.last=self.last,sample
+        self.samples+=1
+        if prev is None:
+            return
+        sent=sample['bytesOut']-prev['bytesOut']
+        retrans=sample['bytesRetrans']-prev['bytesRetrans']
+        timeouts=sample['timeoutEpisodes']-prev['timeoutEpisodes']
+        if sent<=0 or retrans<0 or timeouts<0:
+            self.clean=0
+            return
+        # React promptly to a timeout. Ease back only after three quiet probes.
+        before=self.target_ms
+        if timeouts or retrans*100>=sent or sample['rttUs']>12000:
+            self.target_ms=min(42,before+6)
+            self.clean=0
+        elif retrans*500>=sent or sample['rttUs']>5000:
+            self.target_ms=min(42,before+2)
+            self.clean=0
+        else:
+            self.clean+=1
+            if self.clean>=3:
+                self.target_ms=max(16,before-2)
+                self.clean=0
+        self.changes+=int(self.target_ms!=before)
+
+    def send(self,sock,packet,probe):
+        start=time.monotonic()
+        if start>=self.next_probe:
+            self.observe(probe(sock))
+            self.next_probe=start+.5
+        # Include the 48-byte header in the first block. Rebase after a blocked
+        # write so that a stall never creates credit for the following frame.
+        view=memoryview(packet)
+        block=self.block
+        count=(len(view)+block-1)//block
+        interval=self.target_ms*.001/max(1,count-1)
+        deadline=start
+        for pos in range(0,len(view),block):
+            if pos:
+                deadline+=interval
+                now=time.monotonic()
+                if deadline>now:
+                    time.sleep(deadline-now)
+                elif now-deadline>interval:
+                    deadline=now
+            sock.sendall(view[pos:pos+block])
+        elapsed=time.monotonic()-start
+        if elapsed>.055:
+            self.slow_writes+=1
+            self.block=32768
+        elif elapsed<.048:
+            self.block=8192 if self.target_ms>=32 and block!=32768 else 16384
+
+    def stats(self):
+        return dict(pacingTargetMs=self.target_ms,pacingChanges=self.changes,
+                    pacingBlock=self.block,pacingSamples=self.samples,slowWrites=self.slow_writes)
 
 
 class Camera(Publisher):
@@ -547,6 +621,15 @@ class Camera(Publisher):
     def write_packet(self,sock,packet):
         if self.tcp_mode == 'direct' or not remote_peer(sock):
             sock.sendall(packet)
+        elif self.tcp_mode == 'adaptive':
+            from win_media import tcp_snapshot
+            with self.condition:
+                peer=self.peers.get(sock)
+                if not peer:
+                    return
+                if not hasattr(peer,'pacer'):
+                    peer.pacer=AdaptiveTCP()
+            peer.pacer.send(sock,packet,tcp_snapshot)
         else:
             sock.sendall(packet[:48])
             write_payload(sock,memoryview(packet)[48:],self.tcp_mode)
@@ -554,9 +637,14 @@ class Camera(Publisher):
     def tcp_sample(self):
         from win_media import tcp_snapshot
         with self.condition:
-            readers=[p.sock for p in self.peers.values() if p.active]
-        # This counter describes one connection, never aggregate unrelated RTTs.
-        return tcp_snapshot(readers[0]) if len(readers)==1 else None
+            readers=[p for p in self.peers.values() if p.active]
+        if len(readers)!=1:
+            return None
+        peer=readers[0]
+        stats=tcp_snapshot(peer.sock)
+        if stats and hasattr(peer,'pacer'):
+            stats.update(peer.pacer.stats(),skippedPackets=peer.skipped)
+        return stats
 
     def stop(self):
         self.stopped.set()

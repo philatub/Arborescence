@@ -98,6 +98,7 @@ struct Snapshot: Decodable {
     var cameraVulkan:Bool?
     var vulkanAvailable:Bool?
     var tcpPacing:Bool?
+    var tcpAdaptive:Bool?
     var videoOptions:Bool?
     var adaptivePlayout:Bool?
     var transport:TransportStats?
@@ -159,6 +160,9 @@ struct Patch: Codable, Equatable {
     }
     var height=1080, fps=30.0
     var tcpMode:String?
+    func supportsTCP(_ s:Snapshot) -> Bool {
+        !supportsPacing || tcpMode != "adaptive" || (s.tcpPacing == true && s.tcpAdaptive == true)
+    }
     var supportsPacing:Bool { proto=="OMT" && effect != "hd" && captureWidth==3840 && height==2160 && fps==15 }
     var width:Int?
     var format:String?
@@ -756,7 +760,7 @@ final class Station:ObservableObject, Identifiable {
         if snapshot.videoOptions != true && (p.preview==true || p.sample=="422" ||
             (p.proto=="OMT" && ((p.quality ?? "SQ") != "SQ" || (p.threads ?? 0) != 0))) { return false }
         if i==2 {
-            guard p.supportsCamera(snapshot), p.samples.contains(p.sample) else{return false}
+            guard p.supportsTCP(snapshot), p.supportsCamera(snapshot), p.samples.contains(p.sample) else{return false}
             guard snapshot.cameras[p.camera] != nil,p.proto=="NDI" || snapshot.interfaces.contains(p.ip) else{return false}
             if let caps=snapshot.capture?[p.camera] { return caps.validate(p) }
             return p.format==nil && (p.settings ?? [:]).isEmpty && CaptureMode.legacy.contains {

@@ -2,6 +2,8 @@
 
 Pour le moteur intégré aux clients et à la régie, voir [Rendu plein écran](AFFICHAGE.md) puis [Caméras et réception optimisée](CAMERA.md).
 
+[Double réception Metal, synchronisation commune et TCP adaptatif](METAL.md) · [Détail par minute](metal.tsv)
+
 [Deux caméras 4K15 sur Mac pendant dix minutes par protocole](DUO.md) · [Détail par minute](duo.tsv)
 
 Ce banc d’essai indépendant s’appuie sur les récepteurs OMT et NDI d’Arborescence 0.6.0. Il vérifie le coût d’une transformation d’image par station. [Résultats sur Pi 4 et PC Intel](MESURES.md).

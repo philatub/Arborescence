@@ -40,7 +40,12 @@ import Foundation
         var replay=Patch()
         replay.apply(try JSONDecoder().decode(WireRoute.self,from:payload))
         precondition(replay.tcpMode=="balanced")
+        paced.tcpMode="adaptive"
+        precondition(!paced.supportsTCP(Snapshot(tcpPacing:true)))
+        precondition(paced.supportsTCP(Snapshot(tcpPacing:true,tcpAdaptive:true)))
+        precondition(paced.command(2)["tcpMode"] as? String == "adaptive")
         paced.proto="NDI"
+        precondition(paced.supportsTCP(Snapshot()))
         precondition(paced.command(2)["tcpMode"]==nil)
         paced.proto="OMT"; paced.fps=30
         precondition(paced.command(2)["tcpMode"]==nil)

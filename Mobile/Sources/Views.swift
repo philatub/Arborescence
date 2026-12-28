@@ -648,10 +648,15 @@ struct SendSettings: View {
             Text("Auto").tag(0)
             ForEach(1...4, id: \.self) { Text(String($0)).tag($0) }
           }
-          if s.tcpPacing == true && p.supportsPacing {
+          if !p.supportsTCP(s) {
+            Button("TCP adaptatif indisponible · revenir en automatique") { p.tcpMode = nil }
+          } else if s.tcpPacing == true && p.supportsPacing {
             option("Envoi TCP", selection: $p.tcpMode) {
               Text("Automatique").tag(String?.none)
               Text("Direct").tag(Optional("direct"))
+              if s.tcpAdaptive == true {
+                Text("Adaptatif · selon le réseau").tag(Optional("adaptive"))
+              }
               Text("32 Kio").tag(Optional("spread"))
               Text("16 Kio").tag(Optional("balanced"))
               Text("8 Kio").tag(Optional("paced"))

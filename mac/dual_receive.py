@@ -24,7 +24,7 @@ class Lane:
     fallback=False
 
     def __init__(self, protocol, source, consume, rgb=False, reserve=None):
-        self.queue=Queue(reserve,W,H) if reserve is not None else None
+        self.queue=reserve if hasattr(reserve,"submit") else (Queue(reserve,W,H) if reserve is not None else None)
         self.consume=consume
         self.error=None
         self.done=threading.Event()
@@ -106,7 +106,7 @@ def stats(rows,start,seconds):
     return data
 
 
-def run(protocol,sources,seconds,rgb=False,trace=None,consumers=(None,None),reserve=None):
+def run(protocol,sources,seconds,rgb=False,trace=None,consumers=(None,None),reserve=None,metal=False):
     """Callbacks receive borrowed (address, stride, pts) valid until return only.
 
     With a reserve, callbacks run serially on the caller's thread and must not
@@ -123,7 +123,22 @@ def run(protocol,sources,seconds,rgb=False,trace=None,consumers=(None,None),rese
         raise FileExistsError(trace)
     if protocol=='NDI':
         ndi_media.runtime()
-    lanes=[Lane(protocol,name,cb,rgb,reserve) for name,cb in zip(sources,consumers)]
+    renderer=pair=None
+    if metal:
+        if reserve!=6 or any(cb is not None for cb in consumers):
+            raise ValueError('Metal utilise la réserve adaptative et son propre rendu')
+        from mac.paired_clock import PairClock
+        from mac.paired_metal import Metal
+        renderer=Metal()
+        pair=PairClock(renderer,time.monotonic_ns())
+    lanes=[]
+    try:
+        for i,(name,cb) in enumerate(zip(sources,consumers)):
+            lanes.append(Lane(protocol,name,cb,rgb,pair.lanes[i] if pair else reserve))
+    except BaseException:
+        if renderer:
+            renderer.close()
+        raise
     def check():
         for i,lane in enumerate(lanes,1):
             if lane.done.is_set():
@@ -143,6 +158,8 @@ def run(protocol,sources,seconds,rgb=False,trace=None,consumers=(None,None),rese
         cpu=None
         origin=time.monotonic_ns()
         index=0
+        if pair:
+            pair.origin=origin
         while time.monotonic()<end:
             check()
             now=time.monotonic()
@@ -156,8 +173,11 @@ def run(protocol,sources,seconds,rgb=False,trace=None,consumers=(None,None),rese
                 time.sleep(max(0,min(.05,end-time.monotonic())))
             else:
                 tick=time.monotonic_ns()
-                for lane in lanes:
-                    lane.queue.present(tick,lane.consume)
+                if pair:
+                    pair.step(tick)
+                else:
+                    for lane in lanes:
+                        lane.queue.present(tick,lane.consume)
                 # Skip missed ticks instead of emitting a catch-up burst.
                 index=max(index+1,(time.monotonic_ns()-origin)*HZ//NS+1)
                 time.sleep(max(0,min(end,tick_time(origin,index)/NS)-time.monotonic()))
@@ -171,6 +191,9 @@ def run(protocol,sources,seconds,rgb=False,trace=None,consumers=(None,None),rese
         for lane in lanes:
             if lane.thread.ident is not None:
                 lane.thread.join(timeout=5)
+        # A late native decoder must never write through a freed Metal pointer.
+        if renderer and not any(l.thread.is_alive() for l in lanes):
+            renderer.close()
     results=[]
     for lane in lanes:
         if lane.thread.is_alive() or lane.error:
@@ -183,9 +206,11 @@ def run(protocol,sources,seconds,rgb=False,trace=None,consumers=(None,None),rese
         results.append(item)
     if trace:
         with Path(trace).open('x') as out:
-            json.dump(dict(duration=seconds,lanes=[[(t-start,*rest) for t,*rest in l.samples]
+            timeline=[[(t-round(start*NS))/NS,*rest] for t,*rest in pair.frames] if pair else []
+            json.dump(dict(duration=seconds,paired=timeline,lanes=[[(t-start,*rest) for t,*rest in l.samples]
                 for l in lanes]),out)
-    return dict(protocol=protocol,seconds=seconds,reserve=reserve,format='BGRX' if rgb else 'UYVY',
+    paired=pair.report(round(start*NS),round(end*NS)) if pair else None
+    return dict(protocol=protocol,seconds=seconds,reserve=reserve,paired=paired,format='BGRX' if rgb else 'UYVY',
                 cpuPercent=round(100*used/seconds,2),lanes=results)
 
 
@@ -197,9 +222,14 @@ if __name__=='__main__':
     modes=p.add_mutually_exclusive_group()
     modes.add_argument('--rgb',action='store_true')
     modes.add_argument('--reserve',type=int,choices=LATENCIES,help='60 Hz playout, 6 = adaptive')
+    p.add_argument('--metal',action='store_true',help='Paired adaptive Metal output on Apple silicon')
     p.add_argument('--trace',type=Path)
     p.add_argument('--peers',nargs=2,help='Resolve two NDI camera suffixes via their private IPv4 addresses')
     a=p.parse_args()
+    if a.metal:
+        if a.rgb or a.reserve not in (None,6):
+            p.error('--metal requires adaptive UYVY')
+        a.reserve=6
     if a.peers:
         if a.protocol!='NDI':
             p.error('--peers requires NDI')
@@ -209,4 +239,4 @@ if __name__=='__main__':
             if len(matches)!=1:
                 p.error('Source NDI absente ou ambiguë')
             a.source[i]=matches.pop()
-    print(json.dumps(run(a.protocol,a.source,a.seconds,a.rgb,a.trace,reserve=a.reserve)),flush=True)
+    print(json.dumps(run(a.protocol,a.source,a.seconds,a.rgb,a.trace,reserve=a.reserve,metal=a.metal)),flush=True)

@@ -800,6 +800,7 @@ class Console(W.QWidget):
         d['adaptivePlayout']=True
         if sys.platform=='win32':
             d['tcpPacing']=True
+            d['tcpAdaptive']=True
         if tx.job:
             w=tx.job.worker
             d["videoStats"]=w.stats

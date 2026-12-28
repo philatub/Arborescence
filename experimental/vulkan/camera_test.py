@@ -61,7 +61,7 @@ if __name__=='__main__':
     p.add_argument('--format',required=True)
     p.add_argument('--name',required=True)
     p.add_argument('--ip')
-    p.add_argument('--tcp-mode',choices=['direct','balanced','spread','paced'])
+    p.add_argument('--tcp-mode',choices=['direct','balanced','spread','paced','adaptive'])
     p.add_argument('--seconds',type=int,choices=range(5,661),default=30,metavar='5..660')
     p.add_argument('--height',type=int,choices=[1080,2160],default=2160)
     p.add_argument('--mode',choices=['direct','mirror','hd'],default='direct')
