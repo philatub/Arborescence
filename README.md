@@ -4,6 +4,10 @@ Prototype libre de vidéoprojection distribuée. Un Mac publie des images indép
 
 **Le prototype démarre en 1080p30.** Avec deux écrans 1080p60 et une liaison entièrement filaire, le Pi 4 a présenté deux mires détaillées OMT puis NDI à 30 i/s pendant 30 s via DMA-BUF. Avec deux entrées OMT et le retour caméra CSI en OMT, le Pi a tenu 30 i/s sur les trois flux pendant deux minutes. Le lecteur peut ajuster le décalage relatif des deux sorties sur les sources OMT horodatées par Arborescence. La validation longue durée et la mesure optique restent à faire. Les essais ont repris après une interruption du stockage USB dont la cause reste indéterminée. [Mesures et protocole](ESSAIS.md).
 
+## Télécommande iPhone et iPad
+
+La [régie mobile](Mobile/README.md) pilote les deux réceptions et l’émission caméra des clients Raspberry Pi et Windows via SSH. Elle découvre les stations par Bonjour et fonctionne sans le Mac. Les flux vidéo restent sur les stations.
+
 ## Régie Mac et stations autonomes
 
 La régie SwiftUI découvre les Pi par Bonjour. Chaque station dispose de deux réceptions, d’une émission caméra et d’un service utilisateur indépendant. La matrice prépare les affectations, les configurations mémorisent les choix et la vue générale suit les stations en ligne. La passerelle Syphon et le superviseur OSC demeurent des outils séparés.

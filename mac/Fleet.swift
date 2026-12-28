@@ -1,5 +1,7 @@
 import SwiftUI
+#if os(macOS)
 import AppKit
+#endif
 import Combine
 import Darwin
 import CryptoKit
@@ -197,6 +199,7 @@ struct Entry: Codable, Identifiable {
     var patches=[Patch(),Patch(),Patch()]
     var target:String { user+"@"+host }
     // Provisioned only after out-of-band verification of the server key.
+    #if os(macOS)
     var identity:URL? {
         guard uid.range(of:"^[0-9a-f]{32}$",options:.regularExpression) != nil else{return nil}
         let file=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".ssh/arborescence-"+uid)
@@ -207,6 +210,7 @@ struct Entry: Codable, Identifiable {
               name.range(of:"^[a-zA-Z0-9][a-zA-Z0-9-]{0,62}$",options:.regularExpression) != nil else{return}
         host=name.lowercased()+".local"
     }
+    #endif
     var valid:Bool {
         target.range(of:"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,62}@[A-Za-z0-9][A-Za-z0-9.-]{0,252}$",
                      options:.regularExpression) != nil && !name.trimmingCharacters(in:.whitespaces).isEmpty
@@ -262,6 +266,7 @@ final class Bonjour:NSObject, NetServiceBrowserDelegate, NetServiceDelegate {
         change?(service.name,Found(id:uid,name:name,host:host,windows:windows))
     }
 }
+#if os(macOS)
 let appFolder=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Arborescence")
 // One-shot pipe with a random name inside a private directory. No password in
 // process arguments, files, preferences, logs, or environment variables.
@@ -617,3 +622,4 @@ final class Fleet:ObservableObject {
     }
     func quit() {save();stations.forEach{$0.disconnect()}}
 }
+#endif
