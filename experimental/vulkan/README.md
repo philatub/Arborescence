@@ -2,6 +2,8 @@
 
 Pour le moteur intégré aux clients et à la régie, voir [Rendu plein écran](AFFICHAGE.md) puis [Caméras et réception optimisée](CAMERA.md).
 
+[Deux caméras 4K15 sur Mac pendant dix minutes par protocole](DUO.md) · [Détail par minute](duo.tsv)
+
 Ce banc d’essai indépendant s’appuie sur les récepteurs OMT et NDI d’Arborescence 0.6.0. Il vérifie le coût d’une transformation d’image par station. [Résultats sur Pi 4 et PC Intel](MESURES.md).
 
 Le chemin de production reste inchangé. Le Pi utilise Wayland et DMA-BUF, le PC utilise Direct3D 11. Le banc ne sollicite ni caméra, ni fenêtre, ni écran. La mire est visible sur le réseau pendant les mesures. OMT limite les abonnés aux adresses indiquées. La découverte NDI annonce la mire sur le LAN.

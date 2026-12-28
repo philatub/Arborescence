@@ -65,11 +65,14 @@ class FindConfig(C.Structure):
 # NDI pointers belong to the finder. Copy both strings before releasing it.
 # A short-lived hint is only used for a source with one unambiguous endpoint.
 _hints = {}
+_hint_lock = threading.Lock()
 
-def discover(seconds=2, extra_ip=None):
+def discover(seconds=2, extra_ip=None, *, peer_only=False):
     lib=runtime()
     extra_ip = extra_ip or os.getenv('ARBO_NDI_PEER')
     config=None
+    if peer_only and not extra_ip:
+        raise ValueError('Adresse requise pour la recherche ciblée')
     if extra_ip:
         ip=ipaddress.IPv4Address(extra_ip)
         if not ip.is_private or ip.is_unspecified or ip.is_loopback or ip.is_multicast:
@@ -86,11 +89,23 @@ def discover(seconds=2, extra_ip=None):
         rows=lib.find_get_current_sources(finder,C.byref(count))
         entries=[(rows[i].name,rows[i].url) for i in range(count.value) if rows[i].name]
         if extra_ip:
-            _hints.clear()
-            for name in {name for name,_ in entries}:
-                urls={url for n,url in entries if n==name and url}
-                if len(urls)==1 and next(iter(urls)).partition(b':')[0]==config.extra_ips:
-                    _hints[name]=(time.monotonic()+15,urls.pop())
+            # Keep recent endpoints from the other station during paired discovery.
+            with _hint_lock:
+                now=time.monotonic()
+                matches=[]
+                for key,(expires,endpoint) in list(_hints.items()):
+                    if expires<=now or endpoint.partition(b':')[0]==config.extra_ips:
+                        _hints.pop(key)
+                for name in {name for name,_ in entries}:
+                    urls={url for n,url in entries if n==name and url}
+                    previous=_hints.get(name)
+                    if len(urls)!=1 or (previous and previous[1] not in urls):
+                        _hints.pop(name,None)
+                    if len(urls)==1 and next(iter(urls)).partition(b':')[0]==config.extra_ips:
+                        _hints[name]=(now+15,urls.pop())
+                        matches.append(name.decode())
+                if peer_only:
+                    return matches
         return [name.decode() for name,_ in entries]
     finally:
         lib.find_destroy(finder)
@@ -105,6 +120,8 @@ def check_frame(f):
 class Stream:
     def __init__(self,value,deliver,direct=None,preview=False):
         self.preview=preview
+        self.performance=None
+        self.measure=False
         self.direct=direct
         if not value.strip() or '\0' in value or len(value)>512:
             raise ValueError('Choisir une source NDI')
@@ -118,8 +135,12 @@ class Stream:
     def run(self):
         lib=runtime()
         yuv=bool(self.direct and self.direct.yuv)
-        expires,url=_hints.get(self.name,(0,None))
-        cfg=Receiver(Source(None,url) if expires>time.monotonic() else Source(self.name,None),100 if yuv else 0,0 if self.preview else 100,False,b'Arborescence')
+        with _hint_lock:
+            expires,url=_hints.get(self.name,(0,None))
+        # 1 requests packed UYVY for opaque video. Fastest may select a planar format.
+        color=1 if yuv and getattr(self.direct,'packed_uyvy',False) else (100 if yuv else 0)
+        cfg=Receiver(Source(None,url) if expires>time.monotonic() else Source(self.name,None),
+                     color,0 if self.preview else 100,False,b'Arborescence')
         rx=lib.recv_create_v3(C.byref(cfg))
         if not rx:
             raise RuntimeError('Récepteur NDI indisponible')
@@ -161,7 +182,13 @@ class Stream:
                 finally:
                     lib.recv_free_video_v2(rx,C.byref(f))
         finally:
-            lib.recv_destroy(rx)
+            try:
+                if self.measure and hasattr(lib,'NDIlib_recv_get_performance'):
+                    total,lost=(C.c_int64*3)(),(C.c_int64*3)()
+                    native(lib,'NDIlib_recv_get_performance',None,P,P,P)(rx,total,lost)
+                    self.performance=dict(total=total[0],dropped=lost[0])
+            finally:
+                lib.recv_destroy(rx)
 
 class Publisher:
     def __init__(self,name):

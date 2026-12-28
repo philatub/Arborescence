@@ -30,7 +30,7 @@ def run(a):
     else:
         if a.ip not in dict(pi_media.interfaces()):
             raise ValueError('Interface absente')
-        cam=pi_media.Camera(a.ip,6510,*args)
+        cam=pi_media.Camera(a.ip,6510,*args,tcp_mode=a.tcp_mode)
     cam.transform=a.mode
     if a.mode!='direct':
         from vulkan_camera import configure
@@ -61,10 +61,13 @@ if __name__=='__main__':
     p.add_argument('--format',required=True)
     p.add_argument('--name',required=True)
     p.add_argument('--ip')
-    p.add_argument('--seconds',type=int,choices=range(5,121),default=30,metavar='5..120')
+    p.add_argument('--tcp-mode',choices=['direct','balanced','spread','paced'])
+    p.add_argument('--seconds',type=int,choices=range(5,661),default=30,metavar='5..660')
     p.add_argument('--height',type=int,choices=[1080,2160],default=2160)
     p.add_argument('--mode',choices=['direct','mirror','hd'],default='direct')
     a=p.parse_args()
+    if a.tcp_mode and (sys.platform!='win32' or a.protocol!='OMT' or a.height!=2160 or a.mode=='hd'):
+        p.error('--tcp-mode requires Windows OMT 2160p15 output')
     if sys.platform=='win32':
         import win_media, common, re
         # The isolated lab copy uses the installed FFmpeg and DirectShow helpers.

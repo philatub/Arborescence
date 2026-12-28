@@ -674,6 +674,8 @@ class Stream:
                             raise ValueError('Profil incompatible avec le rendu direct')
                         shape=w,h,color
                     if self.direct is not None:
+                        if self.measure:
+                            self.last_timing=(received-started,0)
                         self.direct.write(C.byref(packet,32),0,pts,num,den,codec,length-32-extra)
                         continue
                     if self.measure:
