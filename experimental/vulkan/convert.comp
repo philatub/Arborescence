@@ -1,0 +1,32 @@
+#version 450
+// Two pixels per invocation. UYVY 8-bit limited-range BT.709 to opaque BGRA.
+// For UHD, each source macropixel and the one below form one HD pixel.
+layout(local_size_x=16, local_size_y=8) in;
+layout(binding=0, std430) readonly buffer Input { uint src[]; };
+layout(binding=1, std430) writeonly buffer Output { uint dst[]; };
+layout(push_constant) uniform Format { uint scale; };
+
+ivec4 unpackPair(uint word) {
+    return ivec4((uvec4(word) >> uvec4(0,8,16,24)) & 255u);
+}
+uint rgb(int y, int u, int v) {
+    int l = (y-16)*298 + 128;
+    ivec3 bgr = clamp((l + ivec3(541*u, -55*u-136*v, 459*v)) >> 8, 0, 255);
+    return 0xff000000u | uint(bgr.x | (bgr.y<<8) | (bgr.z<<16));
+}
+uint reducePair(uint k) {
+    ivec4 p = unpackPair(src[k]) + unpackPair(src[k+1920]);
+    return rgb((p.y+p.w+2)/4, (p.x+1)/2-128, (p.z+1)/2-128);
+}
+void main() {
+    uint i = gl_GlobalInvocationID.y*960 + gl_GlobalInvocationID.x;
+    if (scale==1) {
+        ivec4 p = unpackPair(src[i]);
+        dst[i*2] = rgb(p.y,p.x-128,p.z-128);
+        dst[i*2+1] = rgb(p.w,p.x-128,p.z-128);
+    } else {
+        uint j = gl_GlobalInvocationID.y*3840 + gl_GlobalInvocationID.x*2;
+        dst[i*2] = reducePair(j);
+        dst[i*2+1] = reducePair(j+1);
+    }
+}
