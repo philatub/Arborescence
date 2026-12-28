@@ -1,5 +1,6 @@
 """Optional I420 pre-processing. Encoder consumes the mapped output synchronously."""
 import ctypes as C
+from collections import deque
 from functools import lru_cache
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -92,10 +93,14 @@ def processed(cam, frames):
     # prepare i+1. Never reuse i until the synchronous encoder has returned.
     cached=None
     if getattr(cam,'cache_uhd_output',False) and cam.transform=='mirror':
-        cached=[C.create_string_buffer(cam.w*cam.h*3//2) for _ in range(2)]
+        # The SDK reads one cached image while up to two are prepared.
+        # The single producer serializes GPU use, so only two mapped slots
+        # are needed. Never let the producer overwrite an SDK-owned buffer.
+        cached=[C.create_string_buffer(cam.w*cam.h*3//2) for _ in range(3)]
     engine=Processor(cam)
     cam.capture_buffers=engine.inputs
-    def prepare(slot):
+    def prepare(index):
+        slot=index%2
         raw=next(frames,None)
         if raw is None:
             return None
@@ -104,19 +109,23 @@ def processed(cam, frames):
             raise RuntimeError('Tampon vidéo hors séquence')
         out=engine.convert(raw,slot)
         if cached:
-            C.memmove(cached[slot],out,len(out))
-            out=cached[slot]
+            target=cached[index%len(cached)]
+            if len(target)!=len(out):
+                raise ValueError('Taille de sortie Vulkan incorrecte')
+            C.memmove(target,out,len(out))
+            out=target
         out.ready_at=getattr(raw,'ready_at',start)
         out.sequence=cam.sequence
-        return out,time.monotonic()-start,raw is engine.inputs[slot]
+        return out,time.monotonic()-(out.ready_at if cached else start),raw is engine.inputs[slot]
     try:
         with ThreadPoolExecutor(max_workers=1,thread_name_prefix='ArboCapture') as worker:
-            slot=0
+            ahead=2 if cached else 1
+            index=ahead
             cost=total=0
-            pending=worker.submit(prepare,slot)
+            pending=deque(worker.submit(prepare,i) for i in range(ahead))
             try:
                 while not cam.stopped.is_set():
-                    result=pending.result()
+                    result=pending.popleft().result()
                     if result is None or cam.stopped.is_set():
                         return
                     out,elapsed,mapped=result
@@ -124,13 +133,14 @@ def processed(cam, frames):
                     total+=1
                     cam.processing=dict(mode=cam.transform,gpu=engine.name,
                                         meanMs=round(1000*cost/total,3),mappedInput=mapped,cachedOutput=bool(cached))
-                    slot^=1
-                    pending=worker.submit(prepare,slot)
+                    pending.append(worker.submit(prepare,index))
+                    index+=1
                     yield out
             finally:
-                pending.cancel()
+                for future in pending:
+                    future.cancel()
                 proc=cam.process
-                if not pending.done() and proc and proc.poll() is None:
+                if any(not future.done() for future in pending) and proc and proc.poll() is None:
                     proc.kill()
                 # Release camera requests on the capture thread after the last read.
                 worker.submit(frames.close).result()

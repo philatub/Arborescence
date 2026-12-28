@@ -10,6 +10,7 @@ for name in vmxcodec vmxcodec_arm codec; do
     if [[ $name == codec ]]; then file=codec.cpp; fi
     xcrun clang++ "${flags[@]}" -I"$src" -c "$file" -o "build/$name.o"
 done
+xcrun clang++ "${flags[@]}" -I"$src" -c mac/vmx_dispatch.cpp -o build/vmx_dispatch.o
 for name in paired_metal Multiview; do
     xcrun clang++ "${flags[@]}" -fobjc-arc -Wall -Wextra -c "mac/$name.mm" -o "build/$name.o"
 done

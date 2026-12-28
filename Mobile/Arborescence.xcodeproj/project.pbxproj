@@ -97,9 +97,9 @@
 				<key>INFOPLIST_FILE</key>
 				<string>Info.plist</string>
 				<key>MARKETING_VERSION</key>
-				<string>0.7.0</string>
+				<string>0.7.1</string>
 				<key>CURRENT_PROJECT_VERSION</key>
-				<string>42</string>
+				<string>43</string>
 				<key>LD_RUNPATH_SEARCH_PATHS</key>
 				<string>$(inherited) @executable_path/Frameworks</string>
 				<key>SWIFT_ACTIVE_COMPILATION_CONDITIONS</key>
@@ -133,9 +133,9 @@
 				<key>INFOPLIST_FILE</key>
 				<string>Info.plist</string>
 				<key>MARKETING_VERSION</key>
-				<string>0.7.0</string>
+				<string>0.7.1</string>
 				<key>CURRENT_PROJECT_VERSION</key>
-				<string>42</string>
+				<string>43</string>
 				<key>LD_RUNPATH_SEARCH_PATHS</key>
 				<string>$(inherited) @executable_path/Frameworks</string>
 				<key>SWIFT_COMPILATION_MODE</key>

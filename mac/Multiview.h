@@ -5,9 +5,9 @@
 extern "C" {
 #endif
 typedef struct {
-    uint64_t decoded, updated, discarded, drawn, late, gaps, overwritten;
+    uint64_t decoded, updated, discarded, drawn, late, gaps, overwritten, overBudget;
     int32_t state, depth;
-    double age, waitMs, maxGap, decodeMs;
+    double age, waitMs, maxGap, decodeMs, totalWorkMs;
 } MVLane;
 typedef struct {
     MVLane left, right;

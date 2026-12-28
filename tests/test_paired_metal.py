@@ -159,6 +159,55 @@ class Pacing(unittest.TestCase):
         a.observe(sample(1))
         self.assertEqual(a.target_ms,16)
 
+    def test_adaptive_segments_and_partial_tail(self):
+        pacing=AdaptiveTCP()
+        pacing.block=8192  # fine mode before a reported TCP timeout
+        sample=dict(mss=1460,bytesOut=500000,bytesRetrans=0,timeoutEpisodes=0,rttUs=300)
+        pacing.observe(sample)
+        sock=Mock()
+        payload=bytes(range(256))*200
+        with patch('pi_media.time.sleep'),patch('pi_media.time.monotonic',return_value=1):
+            pacing.send(sock,payload,lambda _:dict(sample,bytesOut=1000000,timeoutEpisodes=1))
+        blocks=[bytes(c.args[0]) for c in sock.sendall.call_args_list]
+        self.assertEqual(pacing.stats()['pacingBlock'],5840)
+        self.assertTrue(all(len(b)==5840 for b in blocks[:-1]))
+        self.assertEqual(b''.join(blocks),payload)
+
+    def test_timer_oversleep_and_blocked_write(self):
+        pacing=AdaptiveTCP()
+        clock=[1.]
+        sent=[]
+        class Sink:
+            def sendall(self,data):
+                sent.append(clock[0])
+                if len(sent)==3:
+                    clock[0]+=.025
+        def oversleep(seconds):
+            clock[0]+=seconds+.0004
+        with patch('pi_media.time.monotonic',side_effect=lambda:clock[0]), \
+                patch('pi_media.time.sleep',side_effect=oversleep):
+            pacing.send(Sink(),bytes(25*16384),lambda _:None)
+        self.assertAlmostEqual(sent[2]-sent[0],.0024)
+        self.assertAlmostEqual(sent[3]-sent[2],.025)
+        self.assertAlmostEqual(sent[4]-sent[3],.0014)
+        self.assertAlmostEqual(sent[-1]-sent[3],.0214)
+
+    def test_slow_timer_stays_on_medium_blocks(self):
+        pacing=AdaptiveTCP()
+        pacing.target_ms=42
+        pacing.mss=1460
+        pacing.block=8192
+        sock=Mock()
+        with patch('pi_media.time.monotonic',side_effect=[1,1,1.060]):
+            pacing.send(sock,b'x',lambda _:None)
+        self.assertEqual(pacing.block,32768)
+        with patch('pi_media.time.monotonic',return_value=2):
+            for _ in range(30):
+                pacing.send(sock,b'x',lambda _:None)
+                self.assertEqual(pacing.block,16384)
+            pacing.send(sock,b'x',lambda _:None)
+            self.assertEqual(pacing.block,8192)
+
     def test_per_viewer_lossless_packet_and_slow_writer(self):
         sock = Mock()
         peer = SimpleNamespace(sock=sock)

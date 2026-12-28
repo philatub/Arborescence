@@ -3,7 +3,7 @@ import ctypes as C
 from types import SimpleNamespace
 import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import vulkan_camera as vk
 
@@ -57,6 +57,75 @@ class Capture(unittest.TestCase):
         feed.close()
         self.assertEqual(events,['release','unmap'])
         self.assertIsNone(cam.capture_buffers)
+
+    @patch('sys.platform','linux')
+    def test_release_camera_before_mirror(self):
+        from pi_media import raw_frames
+        cam=self.cam
+        cam.w=cam.h=4
+        cam.transform='mirror'
+        cam.cache_uhd_output=True
+        cam.device='csi:0'
+        cam.fmt='YUV420'
+        cam.fps=15
+        cam.settings={}
+        cam.capture_buffers=[C.create_string_buffer(24) for _ in range(2)]
+        camera=MagicMock()
+        camera.camera_configuration.return_value=dict(main=dict(
+            stride=4,size=(4,4),format=cam.fmt,framesize=24))
+        request=camera.capture_request.return_value
+        source=C.create_string_buffer(24)
+        picam=MagicMock()
+        picam.Picamera2.return_value=camera
+        image=picam.MappedArray.return_value.__enter__.return_value.array
+        image.nbytes=24
+        image.ctypes.data=C.addressof(source)
+        request.release.side_effect=lambda:C.memset(source,0,24)
+        with patch.dict('sys.modules',picamera2=picam):
+            frames=raw_frames(cam)
+            try:
+                for i in range(4):
+                    source[0]=i+1
+                    request.request.sequence=i
+                    frame=next(frames)
+                    self.assertIs(frame,cam.capture_buffers[i%2])
+                    self.assertEqual(frame[0],bytes([i+1]))
+                    self.assertEqual(source[0],bytes([0]))
+                    self.assertEqual(cam.sequence,i)
+                    self.assertEqual(request.release.call_count,i+1)
+            finally:
+                frames.close()
+        camera.close.assert_called_once()
+
+    @patch.object(vk,'Processor')
+    def test_two_frames_ahead_do_not_overwrite_current(self,mock):
+        cam=self.cam
+        cam.w=cam.h=4
+        cam.transform='mirror'
+        cam.cache_uhd_output=True
+        engine=mock.return_value
+        engine.inputs=[C.create_string_buffer(24) for _ in range(2)]
+        engine.convert.side_effect=lambda raw,slot:raw
+        ahead=threading.Event()
+        def source():
+            for n in range(12):
+                raw=engine.inputs[n%2]
+                raw[0]=n
+                cam.sequence=n
+                if n==2:
+                    ahead.set()
+                yield raw
+        feed=vk.processed(cam,source())
+        try:
+            first=next(feed)
+            self.assertTrue(ahead.wait(1))
+            self.assertEqual(first.sequence,0)
+            self.assertEqual(first[0],bytes([0]))
+            for n,img in enumerate(feed,1):
+                self.assertEqual((img.sequence,img[0]),(n,bytes([n])))
+            self.assertEqual(n,11)
+        finally:
+            feed.close()
 
     @patch.object(vk,'Processor')
     def test_cached_camera_buffer(self,mock):

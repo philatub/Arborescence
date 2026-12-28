@@ -8,7 +8,8 @@ import sys
 
 COUNTERS = ('decoded', 'updated', 'drawn', 'discarded', 'overwritten', 'late', 'over200')
 FIELDS = ('run', 'protocol', 'lane', 'interval', 'seconds', 'ticks', 'both',
-          'paired_pct', *COUNTERS, 'decode_fps', 'update_fps', 'draw_fps')
+          'paired_pct', *COUNTERS, 'decode_fps', 'update_fps', 'draw_fps',
+          'mean_work_ms', 'over_budget')
 
 
 def read_reports(lines):
@@ -47,9 +48,19 @@ def rows(run, reports):
             values = [lane[k] - old.get(k, 0) for k in COUNTERS]
             if min(values) < 0 or values[1] < both or values[4] > values[3]:
                 raise ValueError('Inconsistent frame counters')
+            # OMT times VMX decoding. NDI times only the copy after the SDK
+            # delivers the frame. Older reports have neither time counter.
+            work_ms = missed = ''
+            if 'workMs' in lane and 'overBudget' in lane:
+                work = lane['workMs'] - old.get('workMs', 0)
+                missed = lane['overBudget'] - old.get('overBudget', 0)
+                if not math.isfinite(work) or work < 0 or not 0 <= missed <= values[0]:
+                    raise ValueError('Inconsistent processing counters')
+                if values[0]:
+                    work_ms = round(work / values[0], 4)
             yield (run, current['protocol'], 'AB'[index], 'total' if total else i+1,
                    round(dt, 6), ticks, both, round(100*both/ticks, 3) if ticks else '',
-                   *values, *(round(n/dt, 4) for n in values[:3]))
+                   *values, *(round(n/dt, 4) for n in values[:3]), work_ms, missed)
         previous = current
 
 

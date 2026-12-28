@@ -6,13 +6,15 @@ Prototype libre de vidéoprojection distribuée. Un Mac publie des images indép
 
 **Le prototype démarre en 1080p30.** Avec deux écrans 1080p60 et une liaison entièrement filaire, le Pi 4 a présenté deux mires détaillées OMT puis NDI à 30 i/s pendant 30 s via DMA-BUF. Avec deux entrées OMT et le retour caméra CSI en OMT, le Pi a tenu 30 i/s sur les trois flux pendant deux minutes. Le lecteur peut ajuster le décalage relatif des deux sorties sur les sources OMT horodatées par Arborescence. La validation longue durée et la mesure optique restent à faire. Les essais ont repris après une interruption du stockage USB dont la cause reste indéterminée. [Mesures et protocole](ESSAIS.md).
 
-## Version expérimentale 0.7.0 · Multiview Metal
+## Version expérimentale 0.7.1 · Multiview Metal
 
-Les régies Mac, iPhone et iPad portent le numéro de compilation 42. Les stations Windows et Raspberry Pi annoncent la version 0.7.0. Les applications mobiles restent des télécommandes.
+Les régies Mac, iPhone et iPad portent le numéro de compilation 43. Les stations Windows et Raspberry Pi annoncent la version 0.7.1. Les applications mobiles restent des télécommandes.
 
 Dans la régie Mac, démarrer les deux émissions en 3 840 × 2 160 à 15 i/s progressif, puis ouvrir **Multiview → Actualiser**. Choisir le protocole et la source de chaque voie, puis **Ouvrir l’aperçu**. Le bouton d’agrandissement isole une voie sans couper la seconde. **Arrêter l’aperçu** libère les lecteurs du Mac et laisse les stations émettre.
 
-[Mode d’emploi, mesures sur les deux caméras et limites du multiview](experimental/vulkan/MULTIVIEW.md) · [Détail par minute](experimental/vulkan/multiview.tsv)
+La 0.7.1 répartit le décodage VMX sur les cœurs Apple silicon. Le profil TCP adaptatif de Windows utilise des échéances par image et tient compte de la taille des segments TCP. Sur le Pi, le miroir Vulkan en NDI 4K15 libère plus tôt les tampons CSI. [Mesures sur les deux caméras et choix du réglage TCP](experimental/vulkan/OPTIMISATIONS.md) · [Détail des trois essais](experimental/vulkan/multiview-optimisations.tsv)
+
+[Mode d’emploi et mesures initiales de la 0.7.0](experimental/vulkan/MULTIVIEW.md) · [Détail par minute](experimental/vulkan/multiview.tsv)
 
 ## Diffusion et diagnostic réseau
 

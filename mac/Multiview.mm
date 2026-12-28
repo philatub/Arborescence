@@ -27,7 +27,7 @@ double pair_render(void *,int,int);
 bool pair_present(void *,uint32_t,void *);
 void pair_close(void *);
 void *ar_new(int,int,int);
-int ar_decode422(void *,void *,int,void *,int);
+int mv_decode422(void *,void *,int,void *,int);
 void VMX_Destroy(void *);
 }
 
@@ -124,6 +124,8 @@ struct Lane {
         jitter.push_back(max(0.,ready-mapped));if(jitter.size()>30)jitter.pop_front();
         pending.push_back({slot,mapped,ready});
         ++stats.decoded;
+        stats.totalWorkMs+=elapsed;
+        if(elapsed>period*1000)++stats.overBudget;
         stats.state=1;
         stats.decodeMs=stats.decoded==1 ? elapsed:stats.decodeMs*.9+elapsed*.1;
     }
@@ -241,7 +243,7 @@ struct Session {
                 auto& p=queue.packets[queue.busy];
                 int slot=acquire(l);
                 double t=now();
-                bool ok=ar_decode422(codec,p.bytes.data()+32,p.len,pair_input(gpu,slot),width*2);
+                bool ok=mv_decode422(codec,p.bytes.data()+32,p.len,pair_input(gpu,slot),width*2);
                 {
                     lock_guard<mutex> guard(lock);
                     if(ok)l.push(slot,p.pts,(now()-t)*1000);

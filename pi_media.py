@@ -312,6 +312,13 @@ def raw_frames(cam):
                     cam.sensor=camera
                     configure_camera(cam,cam.settings)
                     camera.start(show_preview=False)
+                    # For UHD NDI, hand the CSI request back to libcamera before
+                    # the GPU and NDI consume the frame. The Vulkan producer owns
+                    # these alternating input slots until its fence signals.
+                    inputs=(getattr(cam,'capture_buffers',None)
+                            if getattr(cam,'cache_uhd_output',False)
+                            and getattr(cam,'transform','direct')=='mirror' else None)
+                    slot=0
                     while not cam.stopped.is_set():
                         request=camera.capture_request()
                         try:
@@ -319,9 +326,19 @@ def raw_frames(cam):
                             with MappedArray(request,'main',reshape=False,write=False) as mapped:
                                 if mapped.array.nbytes<size:
                                     raise RuntimeError('Tampon CSI incomplet')
-                                yield (C.c_ubyte*size).from_address(mapped.array.ctypes.data)
+                                if inputs:
+                                    buf=inputs[slot]
+                                    if len(buf)!=size:
+                                        raise RuntimeError('Taille de tampon CSI incorrecte')
+                                    buf.ready_at=time.monotonic()
+                                    C.memmove(buf,mapped.array.ctypes.data,size)
+                                else:
+                                    yield (C.c_ubyte*size).from_address(mapped.array.ctypes.data)
                         finally:
                             request.release()
+                        if inputs:
+                            slot^=1
+                            yield buf
                     return
             finally:
                 camera.close()
@@ -529,10 +546,15 @@ class AdaptiveTCP:
         self.slow_writes=0
         self.block=16384
         self.samples=0
+        self.mss=0
+        self.recent_stall=False
+        self.hold_medium=0
 
     def observe(self, sample):
         if not sample:
             return
+        if 512<=sample.get('mss',0)<=9000:
+            self.mss=int(sample['mss'])
         prev,self.last=self.last,sample
         self.samples+=1
         if prev is None:
@@ -545,6 +567,7 @@ class AdaptiveTCP:
             return
         # React promptly to a timeout. Ease back only after three quiet probes.
         before=self.target_ms
+        self.recent_stall=bool(timeouts or retrans*100>=sent)
         if timeouts or retrans*100>=sent or sample['rttUs']>12000:
             self.target_ms=min(42,before+6)
             self.clean=0
@@ -567,28 +590,47 @@ class AdaptiveTCP:
         # write so that a stall never creates credit for the following frame.
         view=memoryview(packet)
         block=self.block
+        # Avoid short tail segments on each paced write. Never carry a delay
+        # from a previous packet into the current packet.
+        if self.mss:
+            limit=6144 if self.recent_stall and block==8192 else block
+            block=max(1,limit//self.mss)*self.mss
+        self.last_block=block
         count=(len(view)+block-1)//block
         interval=self.target_ms*.001/max(1,count-1)
-        deadline=start
-        for pos in range(0,len(view),block):
-            if pos:
-                deadline+=interval
+        # Absolute deadlines absorb normal Windows timer jitter. If a
+        # write blocks, move the base forward instead of sending a burst.
+        # Leave at least one third of an interval between adjacent starts.
+        base=previous=time.monotonic()
+        for i,pos in enumerate(range(0,len(view),block)):
+            if i:
                 now=time.monotonic()
-                if deadline>now:
-                    time.sleep(deadline-now)
-                elif now-deadline>interval:
-                    deadline=now
+                target=base+i*interval
+                if now-target>interval:
+                    base+=now-target
+                    target=now
+                delay=max(target,previous+interval/3)-now
+                if delay>0:
+                    time.sleep(delay)
+                previous=time.monotonic()
             sock.sendall(view[pos:pos+block])
         elapsed=time.monotonic()-start
         if elapsed>.055:
             self.slow_writes+=1
             self.block=32768
+            # A fine timer can still overshoot on Windows. Settle at the
+            # intermediate size for 2 s instead of oscillating every frame.
+            self.hold_medium=30
         elif elapsed<.048:
-            self.block=8192 if self.target_ms>=32 and block!=32768 else 16384
+            if self.hold_medium:
+                self.hold_medium-=1
+                self.block=16384
+            else:
+                self.block=8192 if self.target_ms>=32 and self.block!=32768 else 16384
 
     def stats(self):
         return dict(pacingTargetMs=self.target_ms,pacingChanges=self.changes,
-                    pacingBlock=self.block,pacingSamples=self.samples,slowWrites=self.slow_writes)
+                    pacingBlock=getattr(self,'last_block',self.block),pacingSamples=self.samples,slowWrites=self.slow_writes)
 
 
 class Camera(Publisher):
@@ -613,6 +655,8 @@ class Camera(Publisher):
         # Drain immediately, keeping at most three compressed images per socket.
         if sys.platform == 'win32' and h <= 1080 and fps >= 25:
             self.queue_limit = 3
+        elif self.tcp_mode=='adaptive':
+            self.queue_limit = 2
         self.address, self.port, self.name = address, self.server.getsockname()[1], name
         self.notify = notify
         self.stopped = threading.Event()

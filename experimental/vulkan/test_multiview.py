@@ -24,6 +24,18 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(results[4]['overwritten'], 1)
         self.assertEqual(results[4]['decoded'], 915)
 
+    def test_work_per_frame(self):
+        logs = [sample(60, 900, 899, 898), sample(61, 915, 913, 910, True)]
+        reports = read_reports(logs)
+        self.assertEqual(list(rows(1, reports))[0][-2:], ('', ''))
+        for report, work, missed in zip(reports, (2700., 2760.), (2, 2)):
+            for lane in report['lanes']:
+                lane.update(workMs=work, overBudget=missed)
+        data = list(rows(1, reports))
+        self.assertEqual(data[0][-2:], (3., 2))
+        self.assertEqual(data[2][-2:], (4., 0))
+        self.assertEqual(data[-1][-2:], (round(2760/915, 4), 2))
+
     def test_never_publish_partial_or_restarted_measurement(self):
         with self.assertRaises(ValueError):
             read_reports([sample(60, 899, 898, 897)])

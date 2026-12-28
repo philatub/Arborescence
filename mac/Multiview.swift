@@ -137,6 +137,7 @@ final class Monitor:ObservableObject {
                 func delta(_ x:MVLane,_ y:MVLane)->[String:Any] {
                     ["decoded":y.decoded-x.decoded,"updated":y.updated-x.updated,
                      "drawn":y.drawn-x.drawn,"fps":Double(y.decoded-x.decoded)/dt,
+                     "workMs":y.totalWorkMs-x.totalWorkMs,"overBudget":y.overBudget-x.overBudget,
                      "overwritten":y.overwritten-x.overwritten,"discarded":y.discarded-x.discarded,"over200":y.gaps-x.gaps,
                      "late":y.late-x.late,"maxGapWithWarmup":y.maxGap]
                 }
