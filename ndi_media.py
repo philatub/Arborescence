@@ -2,6 +2,7 @@
 import ctypes as C
 from functools import lru_cache
 import os
+import ipaddress
 import re
 import subprocess
 import sys
@@ -58,9 +59,23 @@ def runtime():
             continue
     raise RuntimeError('Bibliothèque NDI absente ou incompatible')
 
-def discover(seconds=2):
+class FindConfig(C.Structure):
+    _fields_ = [('local', B), ('groups', S), ('extra_ips', S)]
+
+# NDI pointers belong to the finder. Copy both strings before releasing it.
+# A short-lived hint is only used for a source with one unambiguous endpoint.
+_hints = {}
+
+def discover(seconds=2, extra_ip=None):
     lib=runtime()
-    finder=lib.find_create_v2(None)
+    extra_ip = extra_ip or os.getenv('ARBO_NDI_PEER')
+    config=None
+    if extra_ip:
+        ip=ipaddress.IPv4Address(extra_ip)
+        if not ip.is_private or ip.is_unspecified or ip.is_loopback or ip.is_multicast:
+            raise ValueError('Adresse privée de la source NDI requise')
+        config=FindConfig(True,None,str(ip).encode())
+    finder=lib.find_create_v2(C.byref(config) if config is not None else None)
     if not finder:
         raise RuntimeError('Découverte NDI indisponible')
     try:
@@ -69,7 +84,14 @@ def discover(seconds=2):
             lib.find_wait_for_sources(finder,150)
         count=C.c_uint()
         rows=lib.find_get_current_sources(finder,C.byref(count))
-        return [rows[i].name.decode() for i in range(count.value) if rows[i].name]
+        entries=[(rows[i].name,rows[i].url) for i in range(count.value) if rows[i].name]
+        if extra_ip:
+            _hints.clear()
+            for name in {name for name,_ in entries}:
+                urls={url for n,url in entries if n==name and url}
+                if len(urls)==1 and next(iter(urls)).partition(b':')[0]==config.extra_ips:
+                    _hints[name]=(time.monotonic()+15,urls.pop())
+        return [name.decode() for name,_ in entries]
     finally:
         lib.find_destroy(finder)
 
@@ -96,7 +118,8 @@ class Stream:
     def run(self):
         lib=runtime()
         yuv=bool(self.direct and self.direct.yuv)
-        cfg=Receiver(Source(self.name,None),100 if yuv else 0,0 if self.preview else 100,False,b'Arborescence')
+        expires,url=_hints.get(self.name,(0,None))
+        cfg=Receiver(Source(None,url) if expires>time.monotonic() else Source(self.name,None),100 if yuv else 0,0 if self.preview else 100,False,b'Arborescence')
         rx=lib.recv_create_v3(C.byref(cfg))
         if not rx:
             raise RuntimeError('Récepteur NDI indisponible')

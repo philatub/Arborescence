@@ -147,14 +147,29 @@ struct InputRow:View {
                 }.disabled(active)
                 ActionButton(s:s,i:i)
             }
+            if s.snapshot.vulkanAvailable == true || p.useVulkan {
+                HStack {
+                    Picker("Rendu",selection:$p.useVulkan) {
+                        Text("Auto").tag(false)
+                        Text("Vulkan").tag(true).disabled(s.snapshot.vulkanAvailable != true)
+                    }.pickerStyle(.segmented).frame(width:215).disabled(active)
+                    if active {
+                        Text(lane.engineLabel).foregroundStyle(lane.vulkanFallback == true ? .orange : Color.secondary)
+                        Text(lane.gpu ?? "").foregroundStyle(.secondary).lineLimit(1)
+                    } else {
+                        Text(s.snapshot.vulkanAvailable == true ? "Vulkan · plein écran 1080p, flux principal" : "Vulkan indisponible · choisir Auto")
+                            .foregroundStyle(.secondary).lineLimit(1)
+                    }
+                }.font(.callout)
+            }
             HStack(spacing:24) {
-                Toggle("Plein écran",isOn:$p.full).disabled(active)
+                Toggle("Plein écran",isOn:$p.full).disabled(active || p.useVulkan)
                 LatencyPicker(adaptive:s.snapshot.adaptivePlayout==true,p:$p).disabled(active)
                 if p.proto=="NDI" && s.snapshot.videoOptions==true {
                     Picker("NDI",selection:Binding(get:{p.preview ?? false},set:{p.preview=$0})) {
                         Text("Principal").tag(false)
                         Text("Aperçu").tag(true)
-                    }.disabled(active).frame(width:158)
+                    }.disabled(active || p.useVulkan).frame(width:158)
                 } else {
                 Toggle("Horloge OMT",isOn:$p.sync).disabled(active || p.proto=="NDI" || p.reserve==0 || p.reserve==6)
                     .help("Pour les sources Arborescence horodatées et les stations à l’heure.")
@@ -535,13 +550,14 @@ struct Settings:View {
                 Button("Annuler",role:.cancel){}
                 Button("Enregistrer",role:.destructive){s.send(["op":"network","nic":nic,"method":method,"address":address,"gateway":gateway,"dns":dns])}
             }message:{Text("Une adresse ou une passerelle incorrecte peut empêcher la reconnexion. Vérifiez le réseau du Pi avant de valider.")}
+            let canUpdate = Bundle.main.url(forResource:"station",withExtension:"tar") != nil
             HStack{
                 VStack(alignment:.leading){
                     Text("Arborescence sur le Pi   ·   "+(s.snapshot.version ?? "—")).font(.headline)
-                    Text("Réinstaller les sources de la station livrées avec cette régie.").foregroundStyle(.secondary)
+                    Text(canUpdate ? "Réinstaller les sources de la station livrées avec cette régie." : "Aucune mise à jour intégrée à cette régie expérimentale.").foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button("Mettre à jour…"){updateAlert=true}.disabled(s.anyActive || s.snapshot.confirming==true)
+                Button("Mettre à jour…"){updateAlert=true}.disabled(!canUpdate || s.anyActive || s.snapshot.confirming==true)
             }.panel().alert("Mettre à jour la station ?",isPresented:$updateAlert){
                 Button("Annuler",role:.cancel){}
                 Button("Mettre à jour"){s.update()}

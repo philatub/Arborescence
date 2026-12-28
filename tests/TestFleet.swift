@@ -3,6 +3,18 @@ import Foundation
     static func main() throws {
         let tcp=try JSONDecoder().decode(TCPStats.self,from:Data(#"{"bytesOut":5000000000,"bytesRetrans":5000000,"timeoutEpisodes":1,"fastRetrans":2,"rttUs":100}"#.utf8))
         precondition(tcp.retransmittedPercent==0.1)
+        var gpu=Patch()
+        gpu.full=false; gpu.proto="NDI"; gpu.preview=true
+        precondition(gpu.command(0)["vulkan"] == nil)
+        gpu.useVulkan=true
+        precondition(gpu.full && gpu.preview != true && !gpu.supportsRenderer(Snapshot()))
+        precondition(gpu.command(2)["vulkan"] == nil)
+        var verifiedGPU=Patch()
+        let gpuPacket=try JSONSerialization.data(withJSONObject:gpu.command(1))
+        verifiedGPU.apply(try JSONDecoder().decode(WireRoute.self,from:gpuPacket))
+        precondition(verifiedGPU.useVulkan && verifiedGPU.supportsRenderer(Snapshot(vulkanAvailable:true)))
+        verifiedGPU.useVulkan=false
+        precondition(verifiedGPU.command(1)["vulkan"] == nil)
         var paced=Patch()
         paced.height=2160; paced.fps=15; paced.tcpMode="balanced"
         let payload=try JSONSerialization.data(withJSONObject:paced.command(2))

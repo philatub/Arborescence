@@ -312,7 +312,7 @@ def run(ndi_transport="default"):
             return dict(op='receive',lane=i,protocol=lane.protocol.currentText(),
                         address=lane.started_address,display=lane.started_display,
                         full=bool(lane.mode.currentIndex()),sync=lane.clocked,latency=lane.delay_frames,
-                        preview=bool(lane.preview.currentIndex()))
+                        preview=bool(lane.preview.currentIndex()),vulkan=bool(lane.engine.currentIndex()))
         def report(self,error=''):
             snap=self.status_data(error)
             for i,lane in enumerate(self.lanes,1):
@@ -321,7 +321,9 @@ def run(ndi_transport="default"):
                 if lane.n and lane.job:
                     queue=lane.direct.playout if lane.direct else lane.playout
                     renderer=('D3D11' if WINDOWS else 'DMA-BUF') if lane.direct else 'Qt'
-                    snap['lanes'][i-1].update(renderer=renderer,**queue.stats())
+                    renderer=getattr(lane.direct,'renderer',renderer)
+                    snap['lanes'][i-1].update(renderer=renderer,vulkanFallback=lane.vk_failed,
+                        gpu=getattr(lane.direct,'gpu',''),**queue.stats())
             snap.update(ndiSendPolicy=ndi_transport,serverNs=time.time_ns(),version=VERSION,uid=self.identity,hostname=socket.gethostname(),
                         startup=self.config,network=self.network,modes=self.screen_modes,
                         confirming=bool(self.pending_mode),notice=self.message,

@@ -412,6 +412,9 @@ struct RoutePanel: View {
         if i < 2 {
           LabeledContent("Source", value: c.snapshot.sources[patch.address] ?? patch.address)
           LabeledContent("Écran", value: patch.display)
+          if let _ = c.telemetry.lanes[i].renderer {
+            LabeledContent("Rendu", value: c.telemetry.lanes[i].engineLabel)
+          }
           LabeledContent("Affichage", value: patch.full ? "Plein écran" : "Fenêtre")
           LabeledContent(
             "Réserve", value: patch.reserve == 6 ? "Adaptative" : "\(patch.reserve) im.")
@@ -529,7 +532,17 @@ struct ReceiveSettings: View {
           ForEach(s.screens, id: \.self) { Text($0).tag($0) }
         }
       }
-      Toggle("Plein écran", isOn: $p.full)
+      if s.vulkanAvailable == true || p.useVulkan {
+        option("Rendu", selection: $p.useVulkan) {
+          Text("Auto").tag(false)
+          Text("Vulkan").tag(true).disabled(s.vulkanAvailable != true)
+        }
+        if p.useVulkan {
+          Text(s.vulkanAvailable == true ? "Plein écran 1080p · flux principal" : "Vulkan indisponible · choisir Auto")
+            .font(.caption).foregroundStyle(.secondary)
+        }
+      }
+      Toggle("Plein écran", isOn: $p.full).disabled(p.useVulkan)
       Divider()
       Menu {
         if p.proto == "NDI" {
@@ -559,7 +572,7 @@ struct ReceiveSettings: View {
       if p.proto == "OMT" {
         Toggle("Horloge OMT", isOn: $p.sync).disabled(p.reserve == 0 || p.reserve == 6)
       } else {
-        Toggle("Aperçu NDI", isOn: Binding(get: { p.preview == true }, set: { p.preview = $0 }))
+        Toggle("Aperçu NDI", isOn: Binding(get: { p.preview == true }, set: { p.preview = $0 })).disabled(p.useVulkan)
       }
     }.pickerStyle(.menu)
   }

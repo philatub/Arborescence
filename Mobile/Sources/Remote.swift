@@ -293,7 +293,7 @@ enum StateOfLink: String {
     let s = snapshot
     guard p.proto == "OMT" || s.ndiReady else { return false }
     if i < 2 {
-      return s.screens.contains(p.display)
+      return s.screens.contains(p.display) && p.supportsRenderer(s)
         && !p.address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         && (p.reserve != 6 || s.adaptivePlayout == true)
     }
@@ -314,6 +314,7 @@ enum StateOfLink: String {
     s.state = .online
     s.snapshot.screens = windows ? ["Display 1"] : ["HDMI-A-1", "HDMI-A-2"]
     s.snapshot.ndiReady = true
+    s.snapshot.vulkanAvailable = true
     s.snapshot.adaptivePlayout = true
     s.snapshot.tcpPacing = windows
     s.snapshot.cpu = windows ? 24 : 38
@@ -453,6 +454,7 @@ extension Snapshot {
       && version == other.version && sources == other.sources && screens == other.screens
       && cameras == other.cameras && capture == other.capture && interfaces == other.interfaces
       && ndi == other.ndi && ndiReady == other.ndiReady && tcpPacing == other.tcpPacing
+      && vulkanAvailable == other.vulkanAvailable
       && adaptivePlayout == other.adaptivePlayout && startup?.count == other.startup?.count
   }
 }

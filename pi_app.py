@@ -2,6 +2,12 @@
 """Arborescence · Qt5 console and SSH control for Raspberry Pi OS."""
 import argparse
 import ndi_media
+try:
+    import vulkan_display
+except ModuleNotFoundError as e:
+    if e.name != 'vulkan_display':
+        raise
+    vulkan_display = None
 from pi_display import Direct
 import ctypes as C
 import json
@@ -44,6 +50,10 @@ def combo(items):
     box.setSizeAdjustPolicy(W.QComboBox.AdjustToMinimumContentsLengthWithIcon)
     box.setMinimumContentsLength(5)
     return box
+
+
+def has_vulkan():
+    return vulkan_display is not None and vulkan_display.supported()
 
 
 def telemetry():
@@ -125,6 +135,7 @@ class Lane(W.QGroupBox):
         self.n = number
         self.job = self.output = self.direct = None
         self.restart_window=False
+        self.vk_failed=self.retry_auto=False
         self.closing=False
         self.pending = deque(maxlen=6)
         self.timer = Q.QTimer(self)
@@ -165,6 +176,14 @@ class Lane(W.QGroupBox):
             self.preview.setAccessibleName('Bande passante NDI')
             grid.addWidget(self.preview,2,1,1,2)
             self.preview.hide()
+            self.engine=combo(['Auto','Vulkan'])
+            self.engine.setAccessibleName('Moteur de rendu')
+            self.engine.setToolTip('Vulkan expérimental · plein écran 1080p, flux principal')
+            self.engine.setVisible(has_vulkan())
+            self.engine.currentIndexChanged.connect(self.engine_changed)
+            self.mode.currentIndexChanged.connect(self.check_engine)
+            self.preview.currentIndexChanged.connect(self.check_engine)
+            grid.addWidget(self.engine,2,3)
         else:
             self.mode,self.rate=combo([]),combo([])
             self.sampling=combo([])
@@ -203,6 +222,15 @@ class Lane(W.QGroupBox):
         grid.addWidget(self.toggle,1,3)
         grid.addWidget(self.state,3 if number else 4,0,1,4)
         self.frames = self.dropped = 0
+
+    def engine_changed(self):
+        if self.engine.currentIndex():
+            self.mode.setCurrentIndex(1)
+            self.preview.setCurrentIndex(0)
+
+    def check_engine(self):
+        if not self.mode.currentIndex() or self.preview.currentIndex():
+            self.engine.setCurrentIndex(0)
 
     def latency_changed(self):
         if LATENCIES[self.latency.currentIndex()] in (0,AUTO_CAP):
@@ -327,15 +355,20 @@ class Lane(W.QGroupBox):
                 status=-1
             if status:
                 self.restart_window=status==2
-                if self.output and d.fallback:
+                if d.fallback and not getattr(d,'renderer',None):
                     self.retry_qt=True
+                if d.fallback and getattr(d,'renderer',None):
+                    self.retry_auto=True
                 self.stop()
                 return
             elapsed=time.monotonic()-self.since
             if elapsed>=2:
                 fps=(d.presented-self.frames)/elapsed
                 missed=d.discarded+d.dropped
-                label='soumises · D3D11' if self.output else 'présentées · DMA-BUF'
+                label=('soumises · '+d.renderer if getattr(d,'renderer',None) else
+                       'soumises · D3D11' if self.output else 'présentées · DMA-BUF')
+                if self.vk_failed:
+                    label+=' · repli Auto'
                 self.state.setText(f'{fps:.1f} i/s {label} · {missed-self.dropped} écartées')
                 self.frames,self.dropped=d.presented,missed
                 self.since=time.monotonic()
@@ -355,11 +388,11 @@ class Lane(W.QGroupBox):
             self.frames+=1
         elapsed=time.monotonic()-self.since
         if elapsed>=2:
-            self.state.setText(f'{self.frames/elapsed:.1f} i/s soumises · {self.dropped} remplacées')
+            self.state.setText(f'{self.frames/elapsed:.1f} i/s soumises · {self.dropped} remplacées'+(' · repli Auto' if self.vk_failed else ''))
             self.frames=self.dropped=0
             self.since=time.monotonic()
 
-    def action(self, enable, allow_direct=True, tcp_mode=None):
+    def action(self, enable, allow_direct=True, tcp_mode=None, skip_vk=False):
         if not enable:
             self.stop()
             return
@@ -388,7 +421,26 @@ class Lane(W.QGroupBox):
                 self.started_display=screen.name()
                 full=self.mode.currentIndex()==1
                 self.retry_qt=False
-                if sys.platform=='win32' and allow_direct and not os.getenv('ARBO_QT_ONLY'):
+                self.vk_failed=skip_vk or bool(self.engine.currentIndex() and not allow_direct)
+                if self.engine.currentIndex() and not skip_vk and allow_direct:
+                    self.vk_failed=True
+                    if (full and has_vulkan() and not os.getenv('ARBO_QT_ONLY') and
+                        screen.size()*screen.devicePixelRatio()==Q.QSize(1920,1080)):
+                        try:
+                            hwnd=None
+                            if sys.platform=='win32':
+                                self.output=Output(self.n,screen,True,gpu=True)
+                                hwnd=int(self.output.winId())
+                            self.direct=vulkan_display.Vulkan(screen.name(),self.clocked,self.delay_frames,hwnd)
+                            if self.output:
+                                self.output.stopped.connect(self.stop)
+                            self.vk_failed=False
+                        except (AttributeError,RuntimeError,ValueError,OSError,MemoryError):
+                            if self.output:
+                                self.output.close()
+                                self.output.deleteLater()
+                                self.output=None
+                if not self.direct and sys.platform=='win32' and allow_direct and not os.getenv('ARBO_QT_ONLY'):
                     try:
                         from win_display import Direct3D
                         self.output=Output(self.n,screen,full,gpu=True)
@@ -399,7 +451,7 @@ class Lane(W.QGroupBox):
                             self.output.close()
                             self.output.deleteLater()
                             self.output=None
-                if (allow_direct and full and os.environ.get('WAYLAND_DISPLAY') and
+                if (not self.direct and allow_direct and full and os.environ.get('WAYLAND_DISPLAY') and
                         W.QApplication.platformName().startswith('wayland') and
                         screen.size()==Q.QSize(1920,1080) and screen.devicePixelRatio()==1 and
                         screen.name().startswith('HDMI-') and not os.getenv('ARBO_QT_ONLY')):
@@ -443,7 +495,7 @@ class Lane(W.QGroupBox):
             self.finish('Erreur · '+str(e))
 
     def controls(self,on):
-        for widget in [self.protocol,self.source,self.screen,self.mode]+([self.latency,self.sync,self.preview] if self.n else [self.name,self.rate,self.quality,self.threads,self.sampling]):
+        for widget in [self.protocol,self.source,self.screen,self.mode]+([self.latency,self.sync,self.preview,self.engine] if self.n else [self.name,self.rate,self.quality,self.threads,self.sampling]):
             widget.setEnabled(on)
         if on and self.n and LATENCIES[self.latency.currentIndex()]==AUTO_CAP:
             self.sync.setEnabled(False)
@@ -463,8 +515,14 @@ class Lane(W.QGroupBox):
         if self.restart_window:
             self.mode.setCurrentIndex(0)
             self.restart_window=False
+        retry_auto=self.retry_auto
+        self.retry_auto=False
         if self.direct:
-            retry=retry or (self.direct.fallback and self.job and not self.job.worker.stopped.is_set())
+            if self.direct.fallback and self.job and not self.job.worker.stopped.is_set():
+                if getattr(self.direct,'renderer',None):
+                    retry_auto=True
+                else:
+                    retry=True
             self.direct.close()
             self.direct=None
         if self.output:
@@ -481,8 +539,11 @@ class Lane(W.QGroupBox):
         self.toggle.setText('Recevoir' if self.n else 'Émettre')
         self.controls(True)
         self.state.setText(msg)
-        if retry and not self.closing:
-            self.action(True,allow_direct=False)
+        if not self.closing:
+            if retry:
+                self.action(True,allow_direct=False)
+            elif retry_auto:
+                self.action(True,skip_vk=True)
 
 
 def setup():
@@ -656,6 +717,10 @@ class Console(W.QWidget):
                         endpoint(d['address'])
                     elif not self.ndi_ready:
                         raise ValueError('NDI indisponible')
+                    if type(d.get('vulkan',False)) is not bool:
+                        raise ValueError('Moteur de rendu invalide')
+                    if d.get('vulkan') and (not d.get('full') or (proto and d.get('preview'))):
+                        raise ValueError('Vulkan requiert le plein écran et le flux principal')
                     frames=latency_frames(d)
                     if frames==AUTO_CAP and d.get('sync'):
                         raise ValueError('Désactiver l’horloge OMT en mode adaptatif')
@@ -669,6 +734,7 @@ class Console(W.QWidget):
                     lane.latency.setCurrentIndex(LATENCIES.index(frames))
                     lane.sync.setChecked(not proto and frames>0 and bool(d.get('sync')))
                     lane.preview.setCurrentIndex(int(bool(proto and d.get('preview'))))
+                    lane.engine.setCurrentIndex(int(d.get('vulkan',False)))
                     lane.action(True)
                 elif op=='send' and idx==2:
                     proto=['OMT','NDI'].index(d.get('protocol','OMT'))
@@ -696,6 +762,7 @@ class Console(W.QWidget):
                interfaces=[tx.screen.itemData(i) for i in range(tx.screen.count())],
                lanes=[dict(active=bool(lane.job),state=lane.state.text()) for lane in self.lanes])
         d['capture']=tx.capabilities
+        d['vulkanAvailable']=has_vulkan()
         d['videoOptions']=True
         d['adaptivePlayout']=True
         if sys.platform=='win32':

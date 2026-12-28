@@ -197,7 +197,7 @@ void ar_close(Display *d){
     free(d);
 }
 
-Display *ar_open(const char *output,int nv16){
+static Display *open_window(const char *output,int nv16,int surface_only){
     Display *d=calloc(1,sizeof *d);
     if(!d)return NULL;
     int heap=-1;
@@ -210,7 +210,7 @@ Display *ar_open(const char *output,int nv16){
     wl_registry_add_listener(d->registry,&globals,d);
     if(wl_display_roundtrip(d->conn)<0 || wl_display_roundtrip(d->conn)<0)goto bad;
     for(int i=0;i<d->count;i++)if(!strcmp(d->monitors[i].name,output))d->target=&d->monitors[i];
-    if(!d->target||!d->linear||!d->compositor||!d->wm||!d->clock_ok)goto bad;
+    if(!d->target||!d->compositor||!d->wm||(!surface_only && (!d->linear||!d->clock_ok)))goto bad;
     d->surface=wl_compositor_create_surface(d->compositor);
     wl_surface_add_listener(d->surface,&surface_events,d);
     d->xdg=xdg_wm_base_get_xdg_surface(d->wm,d->surface);
@@ -225,6 +225,7 @@ Display *ar_open(const char *output,int nv16){
     wl_region_destroy(opaque);
     wl_surface_commit(d->surface);
     if(wl_display_roundtrip(d->conn)<0 || !d->configured || d->stop)goto bad;
+    if(surface_only)return d;
     heap=open("/dev/dma_heap/linux,cma",O_RDONLY|O_CLOEXEC);
     if(heap<0)goto bad;
     for(int i=0;i<N;i++){
@@ -253,6 +254,11 @@ bad:
     ar_close(d);
     return NULL;
 }
+Display *ar_open(const char *output,int nv16){return open_window(output,nv16,0);}
+Display *ar_vk_window(const char *output){return open_window(output,0,1);}
+void *ar_vk_display(Display *d){return d->conn;}
+void *ar_vk_surface(Display *d){return d->surface;}
+
 static int sync_cpu(Slot *s,uint64_t flags){
     struct dma_buf_sync sync={.flags=flags|DMA_BUF_SYNC_WRITE};
     int r;

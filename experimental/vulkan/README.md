@@ -1,5 +1,7 @@
 # Réception vidéo et calcul Vulkan hors écran
 
+Pour le moteur intégré aux clients et à la régie, voir [Rendu plein écran](AFFICHAGE.md).
+
 Ce banc d’essai indépendant s’appuie sur les récepteurs OMT et NDI d’Arborescence 0.6.0. Il vérifie le coût d’une transformation d’image par station. [Résultats sur Pi 4 et PC Intel](MESURES.md).
 
 Le chemin de production reste inchangé. Le Pi utilise Wayland et DMA-BUF, le PC utilise Direct3D 11. Le banc ne sollicite ni caméra, ni fenêtre, ni écran. La mire est visible sur le réseau pendant les mesures. OMT limite les abonnés aux adresses indiquées. La découverte NDI annonce la mire sur le LAN.
@@ -29,7 +31,7 @@ Le test initial utilise deux entrées aléatoires et vérifie tous les octets de
 
 Utiliser des dossiers temporaires réservés au test et des stations inactives. Les deux machines doivent disposer des récepteurs Arborescence et des bibliothèques correspondant aux protocoles testés. Les chemins ci-dessous supposent une installation dans le dossier utilisateur. La préparation se fait hors des répertoires de production.
 
-Sur Linux ARM64, placer `build.sh`, `convert.c`, `convert.comp` et `bench.py` dans le même répertoire. Prévoir un compilateur C, les en-têtes Vulkan, le chargeur Vulkan système et glslangValidator. Exécuter dans ce répertoire les commandes suivantes.
+Sur Linux ARM64, placer `build.sh`, `convert.c`, `present.h`, `convert.comp` et `bench.py` dans le même répertoire. Prévoir un compilateur C, les en-têtes Vulkan, le chargeur Vulkan système et glslangValidator. Exécuter dans ce répertoire les commandes suivantes.
 
 ```sh
 sh build.sh linux

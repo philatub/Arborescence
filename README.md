@@ -1,6 +1,6 @@
 # Arborescence
 
-**Branche expérimentale Vulkan** · [Banc de réception OMT et NDI](experimental/vulkan/README.md) et [mesures Pi 4 et Intel](experimental/vulkan/MESURES.md). Le prototype fonctionne hors écran, séparément des applications 0.6.0.
+**Branche expérimentale Vulkan** · [Banc de réception OMT et NDI](experimental/vulkan/README.md) et [mesures Pi 4 et Intel](experimental/vulkan/MESURES.md). [Rendu plein écran et comparaison avec Direct3D 11](experimental/vulkan/AFFICHAGE.md). Le choix Auto reste le réglage initial. La branche est indépendante de la version stable 0.6.0.
 
 Prototype libre de vidéoprojection distribuée. Un Mac publie des images indépendantes en OMT. Un Raspberry Pi reçoit une ou deux voies en Ethernet et les présente en HDMI. L’objectif final est de desservir huit projecteurs en 1 920 × 1 080 progressif à 60,000 images/s, en SDR BT.709.
 

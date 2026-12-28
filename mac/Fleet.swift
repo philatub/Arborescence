@@ -44,6 +44,7 @@ struct CameraCaps: Decodable, Equatable {
 }
 
 struct WireRoute: Decodable {
+    var vulkan:Bool?
     var tcpMode:String?
     var address, display, camera, ip: String?
     var full, sync: Bool?
@@ -57,6 +58,11 @@ struct WireRoute: Decodable {
     var `protocol`: String?
 }
 struct LaneState: Decodable {
+    var renderer,gpu:String?
+    var vulkanFallback:Bool?
+    var engineLabel:String {
+        (renderer ?? "En attente") + (vulkanFallback == true ? " · repli Auto" : "")
+    }
     var active=false
     var state="Arrêté"
     var route: WireRoute?
@@ -82,6 +88,7 @@ struct VideoStats: Decodable {
     let quality:String?
 }
 struct Snapshot: Decodable {
+    var vulkanAvailable:Bool?
     var tcpPacing:Bool?
     var videoOptions:Bool?
     var adaptivePlayout:Bool?
@@ -104,6 +111,17 @@ struct Snapshot: Decodable {
 }
 struct Patch: Codable, Equatable {
     var proto="OMT", address="", display="", camera="", ip=""
+    var vulkan:Bool?
+    var useVulkan:Bool {
+        get { vulkan == true }
+        set {
+            vulkan = newValue ? true : nil
+            if newValue { full=true; preview=nil }
+        }
+    }
+    func supportsRenderer(_ s:Snapshot) -> Bool {
+        !useVulkan || (s.vulkanAvailable == true && full && !(proto=="NDI" && preview==true))
+    }
     var full=true, sync=false
     // Nil preserves the meaning of the old OMT clock toggle in saved scenes.
     var latency:Int?
@@ -160,6 +178,7 @@ struct Patch: Codable, Equatable {
     var title=""
     mutating func apply(_ r:WireRoute) {
         proto=r.protocol ?? "OMT"
+        vulkan=r.vulkan==true ? true : nil
         address=r.address ?? ""; display=r.display ?? ""
         full=r.full ?? true; sync=r.sync ?? false; latency=r.latency
         camera=r.camera ?? ""; ip=r.ip ?? ""
@@ -183,6 +202,7 @@ struct Patch: Codable, Equatable {
         }
         var packet:[String:Any]=["op":"receive","lane":i+1,"protocol":proto,"address":address,
                 "display":display,"full":full,"latency":reserve,"sync":proto=="OMT" && sync && reserve>0 && reserve != 6]
+        if useVulkan {packet["vulkan"]=true}
         if proto=="NDI",let preview {packet["preview"]=preview}
         return packet
     }
@@ -707,6 +727,7 @@ final class Station:ObservableObject, Identifiable {
     func canStart(_ i:Int)->Bool {
         let p=entry.patches[i]
         guard connected,!snapshot.lanes[i].active,!updating,p.proto=="OMT" || snapshot.ndiReady else{return false}
+        if i<2 && !p.supportsRenderer(snapshot) {return false}
         if i<2 && p.reserve==6 && snapshot.adaptivePlayout != true {return false}
         if snapshot.videoOptions != true && (p.preview==true || p.sample=="422" ||
             (p.proto=="OMT" && ((p.quality ?? "SQ") != "SQ" || (p.threads ?? 0) != 0))) { return false }

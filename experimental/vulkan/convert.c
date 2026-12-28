@@ -1,5 +1,5 @@
-// MIT. Offscreen experiment, fixed 1080p output. Each job owns both buffers
-// until its completion fence signals. No window, swapchain or software ICD.
+// MIT. Vulkan compute and presentation, fixed 1080p output. Each job owns both buffers
+// until its completion fence signals. No software ICD.
 #include <vulkan/vulkan_core.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -14,6 +14,8 @@
 #define VK(call) do { VkResult r=(call); if (r!=VK_SUCCESS) { \
     fprintf(stderr,"%s: VkResult %d\n",#call,r); return 0; } } while (0)
 
+#include "present.h"
+
 typedef struct {
     VkBuffer buf;
     VkDeviceMemory mem;
@@ -27,6 +29,7 @@ typedef struct {
     int busy;
 } Job;
 typedef struct {
+    Presenter view;
     VkInstance instance;
     VkDevice dev;
     VkQueue queue;
@@ -45,7 +48,7 @@ typedef struct {
 
 static int alloc_buffer(Engine *e, Buffer *b, size_t size) {
     VkBufferCreateInfo info={.sType=VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
-        .size=size,.usage=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT};
+        .size=size,.usage=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|VK_BUFFER_USAGE_TRANSFER_SRC_BIT};
     VK(vkCreateBuffer(e->dev,&info,NULL,&b->buf));
     VkMemoryRequirements req;
     vkGetBufferMemoryRequirements(e->dev,b->buf,&req);
@@ -111,7 +114,11 @@ static int setup_job(Engine *e, Job *j) {
 
 static int init(Engine *e,const uint32_t *spv, size_t bytes) {
     VkInstanceCreateInfo ii={.sType=VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+    const char *extensions[]={VK_KHR_SURFACE_EXTENSION_NAME,PLATFORM_SURFACE};
+    int live=e->view.window!=NULL;
+    if (live) { ii.enabledExtensionCount=2; ii.ppEnabledExtensionNames=extensions; }
     VK(vkCreateInstance(&ii,NULL,&e->instance));
+    if (live && !attach(&e->view,e->instance)) return 0;
     VkPhysicalDevice gpu[16];
     uint32_t count=16, family=0;
     VK(vkEnumeratePhysicalDevices(e->instance,&count,gpu));
@@ -125,6 +132,11 @@ static int init(Engine *e,const uint32_t *spv, size_t bytes) {
         uint32_t n=32;
         vkGetPhysicalDeviceQueueFamilyProperties(gpu[i],&n,queues);
         for (unsigned k=0;k<n;k++) if (queues[k].queueFlags&VK_QUEUE_COMPUTE_BIT) {
+            if (live) {
+                VkBool32 supported=VK_FALSE;
+                VK(vkGetPhysicalDeviceSurfaceSupportKHR(gpu[i],k,e->view.surface,&supported));
+                if (!supported) continue;
+            }
             family=k;
             e->bits=queues[k].timestampValidBits;
             e->tick=p.limits.timestampPeriod;
@@ -140,11 +152,14 @@ static int init(Engine *e,const uint32_t *spv, size_t bytes) {
         .queueFamilyIndex=family,.queueCount=1,.pQueuePriorities=&priority};
     VkDeviceCreateInfo di={.sType=VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
         .queueCreateInfoCount=1,.pQueueCreateInfos=&qi};
+    const char *swap=VK_KHR_SWAPCHAIN_EXTENSION_NAME;
+    if (live) { di.enabledExtensionCount=1; di.ppEnabledExtensionNames=&swap; }
     VK(vkCreateDevice(chosen,&di,NULL,&e->dev));
     vkGetDeviceQueue(e->dev,family,0,&e->queue);
     VkCommandPoolCreateInfo pool={.sType=VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
-        .queueFamilyIndex=family};
+        .queueFamilyIndex=family,.flags=VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT};
     VK(vkCreateCommandPool(e->dev,&pool,NULL,&e->commands));
+    if (live && !swapchain(&e->view,chosen,e->dev,e->commands)) return 0;
     VkDescriptorPoolSize size={VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,2*SLOTS};
     VkDescriptorPoolCreateInfo dpi={.sType=VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
         .maxSets=SLOTS,.poolSizeCount=1,.pPoolSizes=&size};
@@ -175,6 +190,7 @@ API void ar_free(Engine *e) {
     if (e->dev) {
         VkDevice d=e->dev;
         vkDeviceWaitIdle(d);
+        if (e->view.window) detach(&e->view,d);
         vkDestroyCommandPool(d,e->commands,NULL);
         vkDestroyDescriptorPool(d,e->pool,NULL);
         vkDestroyPipeline(d,e->pipeline,NULL);
@@ -194,17 +210,23 @@ API void ar_free(Engine *e) {
         }
         vkDestroyDevice(d,NULL);
     }
+    if (e->view.surface) vkDestroySurfaceKHR(e->instance,e->view.surface,NULL);
     if (e->instance) vkDestroyInstance(e->instance,NULL);
     free(e);
 }
 
-API Engine *ar_init(unsigned scale,const uint32_t *spv,size_t bytes) {
+API Engine *ar_display(unsigned scale,const uint32_t *spv,size_t bytes,void *display,void *window) {
     if ((scale!=1 && scale!=2) || !spv || bytes<20 || bytes%4) return NULL;
     Engine *e=calloc(1,sizeof(*e));
     if (!e) return NULL;
+    e->view.display=display;
+    e->view.window=window;
     e->scale=scale;
     if (!init(e,spv,bytes)) { ar_free(e); return NULL; }
     return e;
+}
+API Engine *ar_init(unsigned scale,const uint32_t *spv,size_t bytes) {
+    return ar_display(scale,spv,bytes,NULL,NULL);
 }
 API const char *ar_gpu(Engine *e) { return e->name; }
 API void *ar_map(Engine *e,unsigned index,int output) {
@@ -260,4 +282,41 @@ API void ar_cpu(const uint8_t *restrict src,uint32_t *restrict dst,unsigned scal
                 (a[0]+b[0]+1)/2-128,(a[2]+b[2]+1)/2-128);
         }
     }
+}
+
+// 1 = input may be reused, 2 = still in flight, 0 = device error.
+API int ar_available(Engine *e,unsigned index) {
+    if (index>=SLOTS) return 0;
+    Job *j=&e->jobs[index];
+    if (j->busy) {
+        VkResult r=vkGetFenceStatus(e->dev,j->fence);
+        if (r==VK_NOT_READY) return 2;
+        if (r!=VK_SUCCESS) return 0;
+        j->busy=0;
+    }
+    return 1;
+}
+
+// 1 = submitted to FIFO, 2 = retry later, 0 = abandon this surface.
+API int ar_present(Engine *e,unsigned index) {
+    if (!e->view.swap || index>=SLOTS || e->jobs[index].busy) return 0;
+    Presenter *p=&e->view;
+    Job *j=&e->jobs[index];
+    unsigned image;
+    VkResult r=vkAcquireNextImageKHR(e->dev,p->swap,0,p->acquired[index],VK_NULL_HANDLE,&image);
+    if (r==VK_NOT_READY || r==VK_TIMEOUT) return 2;
+    if (r!=VK_SUCCESS && r!=VK_SUBOPTIMAL_KHR) return 0;
+    if (!record_copy(p->copy[index],j->out.buf,p->image[image])) return 0;
+    VkCommandBuffer cmds[]={j->cmd,p->copy[index]};
+    VkPipelineStageFlags stage=VK_PIPELINE_STAGE_TRANSFER_BIT;
+    VkSubmitInfo si={.sType=VK_STRUCTURE_TYPE_SUBMIT_INFO,
+        .waitSemaphoreCount=1,.pWaitSemaphores=&p->acquired[index],.pWaitDstStageMask=&stage,
+        .commandBufferCount=2,.pCommandBuffers=cmds,.signalSemaphoreCount=1,.pSignalSemaphores=&p->done[image]};
+    VK(vkResetFences(e->dev,1,&j->fence));
+    VK(vkQueueSubmit(e->queue,1,&si,j->fence));
+    j->busy=1;
+    VkPresentInfoKHR pi={.sType=VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,.waitSemaphoreCount=1,
+        .pWaitSemaphores=&p->done[image],.swapchainCount=1,.pSwapchains=&p->swap,.pImageIndices=&image};
+    r=vkQueuePresentKHR(e->queue,&pi);
+    return r==VK_SUCCESS || r==VK_SUBOPTIMAL_KHR;
 }

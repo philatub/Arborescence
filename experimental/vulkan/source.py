@@ -3,6 +3,8 @@ import argparse
 import ctypes as C
 import ipaddress
 import json
+import os
+import tempfile
 from pathlib import Path
 import sys
 import threading
@@ -92,6 +94,7 @@ if __name__ == '__main__':
     p.add_argument('--peer', action='append', type=private)
     p.add_argument('--port', type=int, default=16651)
     p.add_argument('--name', default='ArboVulkan')
+    p.add_argument('--ndi-tcp', action='store_true', help='Request native TCP for this NDI test publisher only')
     p.add_argument('--detail', action='store_true')
     p.add_argument('--stop-on-disconnect', action='store_true')
     p.add_argument('--trace', action='store_true')
@@ -102,4 +105,13 @@ if __name__ == '__main__':
         p.error('Provide --ip and --peer for OMT')
     if a.height==2160 and a.fps>30:
         p.error('UHD is limited to 30 fps')
-    send(a)
+    if a.ndi_tcp:
+        if a.protocol!='NDI':
+            p.error('--ndi-tcp requires NDI')
+        config={key:{"send":{"enable":False}} for key in ("rudp","tcp","unicast")}
+        with tempfile.TemporaryDirectory(prefix='arbo-ndi-') as folder:
+            (Path(folder)/"ndi-config.v1.json").write_text(json.dumps({"ndi":config}))
+            os.environ["NDI_CONFIG_DIR"]=folder
+            send(a)
+    else:
+        send(a)
