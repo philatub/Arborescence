@@ -34,6 +34,7 @@ final class Delegate:NSObject,NSApplicationDelegate {
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps:true)
     }
+    func applicationDidBecomeActive(_ notification:Notification){fleet.bonjour.restart()}
     func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication)->Bool {true}
     func applicationWillTerminate(_ notification:Notification){fleet.quit()}
 }

@@ -1,6 +1,5 @@
 """OMT endpoints for the Pi. No subscription or camera capture at import."""
 import ctypes as C
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import ipaddress
 import os
@@ -395,7 +394,7 @@ def discover():
 
 
 class SendMeter:
-    # Count completed sends. CSI gaps are sequence numbers; USB only exposes
+    # Count encoded OMT frames or completed NDI calls. CSI gaps are sequence numbers; USB only exposes
     # raw bytes, so report its cadence deficit explicitly as an estimate.
     def __init__(self,cam,tcp_probe=None,tcp_mode='direct'):
         self.cam=cam
@@ -511,13 +510,6 @@ def write_payload(sock,data,paced):
         sock.sendall(data[pos:pos+block])
 
 
-def send_frame(sock,info,meter,buffer,size,pts,begin,encoded,sequence,ready=None,paced=False):
-    writing=time.monotonic()
-    sock.sendall(HEADER.pack(1,2,pts,0,size+32)+info)
-    write_payload(sock,memoryview(buffer).cast('B')[:size],paced)
-    meter.add(size,begin,encoded,sequence,ready,writing)
-
-
 class Camera(Publisher):
     def __init__(self,address,port,device,w,h,fps,name,notify,fmt="",settings=None,cap=None,quality="SQ",threads=0,sampling="420",tcp_mode=None):
         self.requested_tcp_mode=tcp_mode
@@ -536,10 +528,28 @@ class Camera(Publisher):
         self.requested_threads=threads
         self.threads=threads or min(os.cpu_count() or 1,4 if w*h>1920*1080 else 2)
         super().__init__(address,port)
+        # DirectShow may deliver a short burst after opening a USB device.
+        # Drain immediately, keeping at most three compressed images per socket.
+        if sys.platform == 'win32' and h <= 1080 and fps >= 25:
+            self.queue_limit = 3
         self.address, self.port, self.name = address, self.server.getsockname()[1], name
         self.notify = notify
         self.stopped = threading.Event()
         self.process = None
+
+    def write_packet(self,sock,packet):
+        if self.tcp_mode == 'direct' or not remote_peer(sock):
+            sock.sendall(packet)
+        else:
+            sock.sendall(packet[:48])
+            write_payload(sock,memoryview(packet)[48:],self.tcp_mode)
+
+    def tcp_sample(self):
+        from win_media import tcp_snapshot
+        with self.condition:
+            readers=[p.sock for p in self.peers.values() if p.active]
+        # This counter describes one connection, never aggregate unrelated RTTs.
+        return tcp_snapshot(readers[0]) if len(readers)==1 else None
 
     def stop(self):
         self.stopped.set()
@@ -553,7 +563,7 @@ class Camera(Publisher):
         color = 601 if h <= 480 else 709
         codec = Codec(self.threads,w,h,color,self.quality)
         enc = native(C.CDLL(str(CODEC_PATH)),'ar_encode'+self.sampling,I,P,P,I,I,P,I)
-        buf,spare = (C.create_string_buffer(MAX_PACKET) for _ in range(2))
+        buf = C.create_string_buffer(MAX_PACKET)
         info = VIDEO.pack(b'VMX1',w,h,*camera_rate(self.fps),w/h,0,color)
         service = None
         try:
@@ -564,27 +574,16 @@ class Camera(Publisher):
             while not self.stopped.is_set():
                 self.stats=None
                 self.notify(f'En attente · {self.address}:{self.port}')
-                while not self.video:
+                while not self.receivers:
                     if self.stopped.wait(.15):
                         return
-                s = self.video
-                if s is None:
-                    continue
-                probe=None
-                if sys.platform=='win32':
-                    from win_media import tcp_snapshot
-                    probe=lambda sock=s:tcp_snapshot(sock)
-                paced=self.tcp_mode if self.tcp_mode!='direct' and remote_peer(s) else False
-                meter=SendMeter(self,probe,paced or 'direct')
-                # The VMX worker owns buf, the sender owns spare. Never queue
-                # a third image and never pass a borrowed sensor buffer to TCP.
-                sender=ThreadPoolExecutor(max_workers=1,thread_name_prefix="OMT-TCP")
-                pending=None
+                probe=self.tcp_sample if sys.platform=='win32' else None
+                meter=SendMeter(self,probe,self.tcp_mode)
                 self.notify('Caméra active · '+label)
                 frames=camera_frames(self)
                 try:
                     for raw in frames:
-                        if self.video is not s or self.stopped.is_set():
+                        if not self.receivers or self.stopped.is_set():
                             break
                         pts = time.time_ns()//100
                         begin=time.monotonic()
@@ -592,18 +591,12 @@ class Camera(Publisher):
                         encoded=time.monotonic()
                         if not 0<size<=MAX_PACKET:
                             raise RuntimeError('Erreur VMX')
-                        if pending is not None:
-                            try:
-                                pending.result()
-                            except OSError:
-                                break
-                        pending=sender.submit(send_frame,s,info,meter,buf,size,pts,begin,encoded,self.sequence,
-                                              getattr(raw,"ready_at",None),paced)
-                        buf,spare=spare,buf
+                        # A single copy detaches the encoded bytes from the reusable VMX buffer.
+                        packet=b''.join((HEADER.pack(1,2,pts,0,size+32),info,
+                                         memoryview(buf).cast('B')[:size]))
+                        self.publish_frame(packet)
+                        meter.add(size,begin,encoded,self.sequence,getattr(raw,"ready_at",None),encoded)
                 finally:
-                    if self.video is s:
-                        self.disconnect()
-                    sender.shutdown(wait=True)
                     frames.close()
         finally:
             self.close()

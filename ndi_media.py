@@ -149,7 +149,8 @@ class Publisher:
             raise RuntimeError('Émetteur NDI indisponible')
 
     def connected(self,ms=0):
-        return self.lib.send_get_no_connections(self.tx,ms)>0
+        self.count=max(0,self.lib.send_get_no_connections(self.tx,ms))
+        return self.count>0
 
     def send(self,buf,w,h,fps,fmt='I420'):
         if fmt not in ('I420','UYVY','BGRX') or len(buf)<w*h*{'I420':3,'UYVY':4,'BGRX':8}[fmt]//2:
@@ -176,6 +177,9 @@ class Camera:
         self.stopped=threading.Event()
         self.process=None
 
+    def transport(self):
+        return dict(receivers=getattr(getattr(self,'publisher',None),'count',0))
+
     def stop(self):
         self.stopped.set()
         proc=self.process
@@ -183,7 +187,7 @@ class Camera:
             proc.kill()
 
     def run(self):
-        pub=Publisher(self.name)
+        pub=self.publisher=Publisher(self.name)
         try:
             while not self.stopped.is_set():
                 self.stats=None

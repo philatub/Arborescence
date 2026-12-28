@@ -4,6 +4,23 @@ Prototype libre de vidéoprojection distribuée. Un Mac publie des images indép
 
 **Le prototype démarre en 1080p30.** Avec deux écrans 1080p60 et une liaison entièrement filaire, le Pi 4 a présenté deux mires détaillées OMT puis NDI à 30 i/s pendant 30 s via DMA-BUF. Avec deux entrées OMT et le retour caméra CSI en OMT, le Pi a tenu 30 i/s sur les trois flux pendant deux minutes. Le lecteur peut ajuster le décalage relatif des deux sorties sur les sources OMT horodatées par Arborescence. La validation longue durée et la mesure optique restent à faire. Les essais ont repris après une interruption du stockage USB dont la cause reste indéterminée. [Mesures et protocole](ESSAIS.md).
 
+## Version 0.6.0 · Diffusion et diagnostic réseau
+
+Les régies Mac, iPhone et iPad affichent la version 0.6.0, compilation 41. Les stations Windows et Raspberry Pi signalent la version 0.6.0.
+
+**Une caméra OMT, plusieurs lecteurs.** Activer SEND puis choisir la même source sur chaque lecteur. La station capture et compresse chaque image une seule fois. La passerelle Mac utilise le même principe. Chaque connexion TCP transmet sa propre copie du flux compressé. Deux lecteurs à 80 Mbit/s chacun demandent donc environ 160 Mbit/s au départ de la station, hors surcoût réseau. Les 24 connexions TCP possibles par émetteur incluent les sessions de métadonnées. Le nombre de lecteurs utilisables dépend de la liaison et des machines.
+
+Chaque lecteur dispose de sa propre file. Si un lecteur ralentit, l’émetteur termine le paquet commencé et privilégie les images récentes. La file conserve normalement une image en attente. En capture Windows jusqu’à 1080 lignes à partir de 25 i/s, elle peut absorber trois images rapprochées. À la reprise, les images en attente depuis plus de 65 ms sont écartées au profit d’une image plus récente. Une écriture bloquée plus de cinq secondes entraîne la fermeture de cette connexion lors de la publication suivante.
+
+**Dans la fiche d’une station connectée**, déplier **Diagnostic réseau**. Le panneau affiche les sources OMT et NDI visibles depuis la régie. Les listes de sélection des entrées RX proviennent, elles, de la station. Les deux points de vue permettent de repérer une différence de découverte entre le Wi-Fi et le réseau filaire.
+
+- **SSH · TCP 22** indique que le pilotage répond. **Tester OMT · TCP 6510** vérifie la connexion à la station pendant une émission OMT, sans abonnement vidéo. Une connexion réussie ne valide pas le décodage. Pour NDI, le panneau indique les ports annoncés, sans tester le transport vidéo.
+- **Lecteurs de la caméra** compte les abonnements vidéo OMT ou les connexions rapportées par la bibliothèque NDI. Le **trafic sortant de la station** couvre les applications de la machine.
+- **OMT · total envoyé** additionne les débits des écritures TCP terminées pour les abonnés actifs, en-têtes OMT compris. La mesure commence après environ une seconde. Elle exclut les en-têtes IP et TCP, les retransmissions et les connexions déjà fermées. **Images écartées en attente** compte les images abandonnées dans les files des abonnés actifs. Une même image peut être comptée pour plusieurs abonnés.
+- **Relancer la découverte** relit les annonces vidéo. La découverte des stations repart aussi lors du retour au premier plan, d’un changement de réseau ou d’une erreur de recherche Bonjour. L’identité SSH enregistrée reste vérifiée.
+
+[Protocole et résultats des essais sur deux lecteurs](ESSAIS.md#diffusion-omt-et-ndi-sur-deux-lecteurs-en-060)
+
 ## Télécommande iPhone et iPad
 
 La [régie mobile](Mobile/README.md) pilote les deux réceptions et l’émission caméra des clients Raspberry Pi et Windows via SSH. Elle découvre les stations par Bonjour et fonctionne sans le Mac. Les flux vidéo restent sur les stations.
@@ -20,7 +37,7 @@ Pour afficher le bureau sans lancer la régie, utiliser [Bureaux LAN](mac/Bureau
 
 ## Piloter une capture depuis la régie Mac
 
-Avec la version 0.5.0 sur le Mac et la station, ouvrir **Stations → Flux vidéo → SEND · Capture**. Après branchement, cliquer sur **Actualiser**. Choisir la source, puis **Définition et format** et **Cadence**. Le format décrit la liaison entre le périphérique et la station. Le choix OMT ou NDI concerne l’envoi sur le réseau. À définition identique, la cadence disponible peut changer entre MJPEG et YUYV422.
+Avec la version 0.6.0 sur le Mac et la station, ouvrir **Stations → Flux vidéo → SEND · Capture**. Après branchement, cliquer sur **Actualiser**. Choisir la source, puis **Définition et format** et **Cadence**. Le format décrit la liaison entre le périphérique et la station. Le choix OMT ou NDI concerne l’envoi sur le réseau. À définition identique, la cadence disponible peut changer entre MJPEG et YUYV422.
 
 - Sur le Pi, les caméras CSI utilisent les capacités de Picamera2. Les modes de sortie sont calculés à partir des modes du capteur. Pour les périphériques USB, la station lit les modes discrets et les réglages V4L2.
 - Sur Windows, les cadences proposées sont des valeurs usuelles dans les plages DirectShow et leurs bornes. Une plage annoncée ne garantit pas la cadence réelle. Vérifier le compteur pendant l’émission avec un récepteur connecté.
@@ -32,12 +49,12 @@ Le réglage manuel de la pose ou du gain CSI coupe l’exposition automatique. L
 
 La régie demande les capacités et envoie les réglages par la session SSH de la station. La vidéo circule directement entre émetteur et récepteur. Les commandes OSC du superviseur Mac décrites plus bas restent limitées au choix noir, source et mire.
 
-## Qualité et débit de la caméra en 0.5.0
+## Qualité et débit de la caméra en 0.6.0
 
 Dans **Stations → Flux vidéo → SEND · Capture**, choisir le format d’entrée, la cadence et l’échantillonnage YUV avant d’émettre. La station Pi ou Windows propose aussi ces choix en local. Pour changer le profil, arrêter la voie SEND. La source apparaît sur le réseau dès l’activation. La caméra ne démarre qu’à la connexion d’un récepteur.
 
 - **OMT** propose LQ (économique), SQ (standard par défaut) et HQ (haute qualité). En UHD 15 i/s, les cibles respectives sont de 52,4, 78,6 et 157,3 Mbit/s. La taille dépend du contenu. Sur une image peu détaillée, le codec peut atteindre sa limite de qualité avant la cible.
-- **Threads → Auto** utilise jusqu’à quatre threads VMX au-delà du 1080p et deux aux définitions inférieures ou égales. Les réglages manuels vont de un à quatre. Un second tampon permet à TCP d’envoyer une image pendant que VMX traite la suivante.
+- **Threads → Auto** utilise jusqu’à quatre threads VMX au-delà du 1080p et deux aux définitions inférieures ou égales. Les réglages manuels vont de un à quatre. Les lecteurs partagent le même paquet compressé pendant que VMX traite l’image suivante.
 - **YUV** désigne l’entrée de l’encodeur. Sur une caméra CSI compatible, choisir 4:2:0 (YUV420) ou 4:2:2 (UYVY-CSI). La régie adapte le format au choix YUV à définition et cadence égales. Sur le Pi, sélectionner le format correspondant dans **Définition**. Les formats USB 4:2:2 reconnus peuvent être transmis en 4:2:2 ou sous-échantillonnés en 4:2:0. Le mode MJPEG reste en 4:2:0.
 - **NDI** utilise la compression automatique de la bibliothèque standard. Dans **RECEIVE**, choisir **Principal** pour la projection ou **Aperçu** pour demander une version allégée à la source. La définition de l’aperçu dépend de l’émetteur. Ce réglage est indépendant de la réserve de réception. Sur Pi 4 Model B, la station privilégie le [TCP simple en émission](PI.md#activer-ndi-en-option). Pour la caméra CSI IMX477 en UHD 15 i/s, les [essais sur Ethernet Gigabit](ESSAIS.md#ndi-uhd-sur-pi-4-après-changement-de-transport) donnent les meilleurs résultats en UYVY-CSI 4:2:2.
 
@@ -47,7 +64,7 @@ Les compteurs apparaissent après deux secondes d’envoi. En OMT, le débit est
 
 Sur une station Windows mise à jour, arrêter **SEND**, choisir **OMT**, **3840 × 2160** à **15 i/s** et régler **Envoi TCP**. En **Automatique**, l’envoi réseau HQ répartit les écritures par blocs de 16 Kio. Les qualités SQ et LQ restent en direct. La boucle locale utilise toujours l’envoi direct. Les choix explicites **Direct**, **32 Kio**, **16 Kio** et **8 Kio** permettent de comparer le comportement sur une autre liaison. Les variables de test de la station sont décrites dans le [guide Windows](windows/LISEZ-MOI.txt).
 
-La régie affiche le mode actif, l’aller-retour TCP estimé, la proportion d’octets retransmis et les épisodes d’expiration cumulés depuis la connexion du lecteur. Une retransmission ne signifie pas nécessairement qu’une image manque. L’aller-retour TCP ne mesure pas la latence caméra-écran. Voir les [mesures comparatives](ESSAIS.md#mesures-tcp-sur-la-station-windows).
+Avec un seul abonné, la régie affiche le mode actif, l’aller-retour TCP estimé, la proportion d’octets retransmis et les épisodes d’expiration cumulés depuis la connexion du lecteur. Une retransmission ne signifie pas nécessairement qu’une image manque. L’aller-retour TCP ne mesure pas la latence caméra-écran. Voir les [mesures comparatives](ESSAIS.md#mesures-tcp-sur-la-station-windows).
 
 ## Réserve de réception en OMT et NDI
 

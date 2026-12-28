@@ -664,3 +664,25 @@ Sur le premier passage direct, le compteur Windows passe de zéro à deux épiso
 Les deux traces à 16 Kio comportent encore 19 et 16 intervalles supérieurs à 100 ms. Aucun ne correspond à une lecture du corps de l’image supérieure à 100 ms. Dans chaque passage, dix coïncident avec un écart de plus de 100 ms entre horodatages à la source. À la relecture simulée avec une seule image de réserve, aucun intervalle planifié ne dépasse 100 ms. L’attente moyenne simulée atteint respectivement 70,55 et 68,40 ms. Il reste à vérifier le rendu sur écran et la tenue sur une longue durée.
 
 Contrôle distinct en NDI principal après mise à jour de la station Windows, avec la même webcam et Quick Sync. Le Mac a décodé 382 images en 25,394 s (15,003 i/s). L’intervalle P95 atteint 92,00 ms et le maximum 212,60 ms. Les compteurs de la socket OMT et l’espacement des écritures OMT ne s’appliquent pas au SDK NDI.
+
+## Diffusion OMT et NDI sur deux lecteurs en 0.6.0
+
+Essais du 28 décembre 2026. La caméra CSI du Pi 4 et la webcam USB du PC Intel ont émis successivement sur le LAN. Deux lecteurs indépendants sur le même Mac ont décodé la même source en mémoire, sans enregistrement. Le deuxième lecteur a rejoint le premier après deux secondes. Trois secondes plus tard, le banc a commencé une mesure d’environ huit secondes. Pour chaque lecteur, la cadence vaut le nombre d’intervalles entre images divisé par la durée entre première et dernière image reçues. La colonne « PTS communs » compte les horodatages de présentation reçus par les deux lecteurs dans la fenêtre. Un décalage d’une image au bord de la fenêtre est possible. Le débit OMT est la somme des écritures récentes des deux connexions, relevée en fin de fenêtre.
+
+| Station et format | Lecteur A (i/s) | Lecteur B (i/s) | Images A et B | PTS communs | OMT total (Mbit/s) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Pi 4 OMT SQ 1080p30 | 30,016 | 30,018 | 240 et 240 | 240 | 208,40 |
+| PC OMT SQ 1080p30, essai 1 | 29,969 | 29,968 | 240 et 240 | 240 | 207,10 |
+| PC OMT SQ 1080p30, essai 2 | 29,942 | 29,939 | 240 et 240 | 240 | 206,25 |
+| Pi 4 OMT SQ 2160p15 | 15,008 | 15,005 | 120 et 120 | 120 | 160,01 |
+| PC OMT SQ 2160p15 | 15,072 | 15,072 | 121 et 121 | 121 | 154,44 |
+| Pi 4 NDI 1080p30 | 29,986 | 29,963 | 241 et 240 | 240 | — |
+| PC NDI 1080p30 | 29,452 | 29,739 | 236 et 238 | 234 | — |
+
+En OMT, une première série avec une seule image en attente par lecteur a donné notamment 234 et 240 images sur le PC en 1080p30. Six images avaient été écartées. Deux répétitions ont montré des résultats variables, dont une pointe de 23 rejets cumulés dès le démarrage. Avec la file courte adaptée aux rafales USB sous Windows, les cinq passages OMT du tableau ont compté zéro rejet au relevé final. Ces essais courts ne garantissent pas la tenue en exploitation continue. Les deux mesures NDI précèdent cet ajustement propre à OMT. Le SDK NDI donne le nombre de connexions. Les débits globaux de la machine ne permettent pas d’isoler NDI.
+
+Sur les deux stations, le nombre de lecteurs est passé de zéro à deux, puis à un. Après fermeture du premier, le second a continué à recevoir des images. Tous les essais se sont terminés avec SEND arrêté. Les tests de boucle locale dans `tests/test_omt_fanout.py` vérifient aussi huit abonnements TCP, le désabonnement et la reprise, l’isolement d’un lecteur ralenti et la limite de la file. Ils ne mesurent pas huit décodages UHD simultanés.
+
+Sur le Mac, le diagnostic a retrouvé les deux stations après relance de Bonjour et vérifié la connexion au port OMT du PC pendant la diffusion. Le test séparé de mire locale `tests/loop.py` en 1080p30 a manqué 13 images sur un premier passage de six secondes. Sur deux passages successifs de dix secondes dans les mêmes conditions de test, la version antérieure a décodé 295 images et la version 0.6.0 en a décodé 300, sans trou ni erreur de mire. Cette comparaison ne suffit pas à attribuer les écarts à une cause précise.
+
+Les contrôles mobiles portent sur la compilation, les tests hors ligne du modèle et la vérification de la version installée. Une réception vidéo dans une application tierce sur iOS ou iPadOS reste à vérifier séparément.

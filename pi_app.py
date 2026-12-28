@@ -703,6 +703,7 @@ class Console(W.QWidget):
         if tx.job:
             w=tx.job.worker
             d["videoStats"]=w.stats
+            d["transport"]=w.transport()
             d['captureResult']='En attente de la prochaine image' if w.pending_settings is not None else w.result
         return d
 

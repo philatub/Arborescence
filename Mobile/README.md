@@ -44,9 +44,15 @@ Ouvrir `Mobile/Arborescence.xcodeproj`, sélectionner le schéma **Arborescence*
 
 Swift Package Manager résout SwiftNIO et SwiftNIO SSH aux versions consignées dans le projet. En simulation Debug, les arguments de lancement `-demo` et `-demo -send` ouvrent directement les exemples de réception et de capture.
 
+## Diagnostic réseau · 0.6.0
+
+Dans la fiche d’une station connectée, déplier **Diagnostic réseau** pour comparer les annonces visibles sur le mobile avec les sources accessibles aux voies RX de la station. La recherche reprend au retour au premier plan et après un changement de réseau. **Relancer la découverte** permet de refaire le test à la demande.
+
+En OMT, **Tester OMT · TCP 6510** vérifie l’accès depuis le mobile, sans recevoir d’image. Le panneau distingue le nombre de lecteurs, le débit envoyé à l’ensemble des abonnés OMT, les images écartées et le trafic total de la station. En NDI, la bibliothèque fournit le nombre de connexions. Les ports annoncés par Bonjour ne garantissent pas la lecture vidéo.
+
 ## Commandes et rafraîchissement
 
-Depuis la compilation 2, le bouton de la voie reste au-dessus de ses réglages. La relève des statistiques toutes les deux secondes laisse les commandes disponibles. Un appui pendant cette relève est conservé jusqu’à la réponse du client. L’état **Arrêt en cours…** reste affiché pendant que la station libère la voie. Si l’arrêt reste sans confirmation, vérifier l’état remonté par la station avant de réessayer.
+Le bouton de la voie reste au-dessus de ses réglages. La relève des statistiques toutes les deux secondes laisse les commandes disponibles. Un appui pendant cette relève est conservé jusqu’à la réponse du client. L’état **Arrêt en cours…** reste affiché pendant que la station libère la voie. Si l’arrêt reste sans confirmation, vérifier l’état remonté par la station avant de réessayer.
 
 Pour vérifier le comportement hors ligne depuis la racine du dépôt sur Mac, exécuter `bash Mobile/Tests/run.sh`. Le test remplace SSH par un relais local simulé et couvre le double appui, les statistiques, les réponses différées, une commande concurrente, l’erreur et la déconnexion.
 
@@ -54,4 +60,4 @@ Pour vérifier le comportement hors ligne depuis la racine du dépôt sur Mac, e
 
 La liste des sources de la télécommande est celle de la station sélectionnée. Un lecteur vidéo ouvert sur l’iPhone ou l’iPad effectue sa propre découverte. Dans **Réglages → Confidentialité et sécurité → Réseau local**, vérifier l’accès du lecteur concerné.
 
-Pour tester une caméra, activer **SEND** et garder l’émission active pendant toute la sélection. **En attente** signifie que l’émetteur attend une demande vidéo. En OMT, le serveur actuel d’Arborescence accepte un seul abonnement vidéo à la fois. Fermer d’abord le lecteur du Mac. Cette limite intervient lors de l’abonnement et ne fait pas disparaître l’annonce Bonjour. En NDI, choisir un lecteur compatible avec le format pleine bande passante. Distinguer une source absente de la liste d’une source visible qui reste sans image.
+Pour tester une caméra, activer **SEND** et garder l’émission active pendant toute la sélection. **En attente** signifie que l’émetteur attend une demande vidéo. Depuis la version 0.6.0, plusieurs lecteurs OMT peuvent recevoir simultanément la même caméra. Pour isoler une difficulté de débit, essayer un lecteur à la fois, puis les ouvrir ensemble. En NDI, choisir un lecteur compatible avec le format pleine bande passante. Distinguer une source absente de la liste d’une source visible qui reste sans image.

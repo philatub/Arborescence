@@ -20,10 +20,10 @@
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>NSBonjourServices</key>
 	<array>
-		<string>_arborescence._tcp</string>
+		<string>_arborescence._tcp</string><string>_omt._tcp</string><string>_ndi._tcp</string>
 	</array>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Détecter et piloter les stations Arborescence en SSH sur votre réseau local.</string>
+	<string>Détecter et piloter les stations Arborescence et vérifier la disponibilité des sources OMT et NDI sur le réseau local.</string>
 	<key>UILaunchScreen</key>
 	<dict/>
 	<key>UISupportedInterfaceOrientations</key>

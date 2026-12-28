@@ -13,7 +13,7 @@ import sys
 import time
 import uuid
 
-VERSION='0.5.0'
+VERSION='0.6.0'
 WINDOWS=sys.platform=='win32'
 if WINDOWS:
     import win_media

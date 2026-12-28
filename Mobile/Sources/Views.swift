@@ -14,7 +14,7 @@ import SwiftUI
         }
         .onChange(of: phase, initial: true) { _, v in
           if v == .background { desk.suspend() }
-          if v == .active && !desk.demo { desk.clients.forEach { $0.resume() } }
+          if v == .active { desk.activate() }
         }
     }
   }
@@ -256,6 +256,7 @@ struct StationView: View {
             Text("SEND").tag(2)
           }.pickerStyle(.segmented).controlSize(.large)
           RoutePanel(c: c, i: lane, patch: $c.patches[lane]).id(lane)
+          if !c.demo { MobileNetwork(client:c).instrument() }
           DisclosureGroup("Démarrage autonome") {
             VStack(alignment: .leading, spacing: 10) {
               Text("Réceptions mémorisées sur la station · \(c.snapshot.startup?.count ?? 0)").font(
@@ -317,6 +318,13 @@ struct StationView: View {
       }
   }
 }
+private struct MobileNetwork: View {
+  let client: Client
+  var body: some View {
+    NetworkPanel(host: client.entry.host, snapshot: client.telemetry)
+  }
+}
+
 struct Dashboard: View {
   let c: Client
   @Binding var lane: Int

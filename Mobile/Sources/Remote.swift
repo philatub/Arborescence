@@ -319,7 +319,7 @@ enum StateOfLink: String {
     s.snapshot.cpu = windows ? 24 : 38
     s.snapshot.rx = windows ? 0 : 84
     s.snapshot.tx = windows ? 154 : 0
-    s.snapshot.version = "0.5.0"
+    s.snapshot.version = "0.6.0"
     s.snapshot.sources = ["192.0.2.1:6501": "Scène · Jardin", "192.0.2.1:6502": "Scène · Cour"]
     s.snapshot.ndi = ["Studio (Caméra)", "Scène (Fond)"]
     s.snapshot.interfaces = ["192.0.2.2"]
@@ -370,13 +370,14 @@ enum StateOfLink: String {
       guard let self else { return }
       self.found[name] = item
       guard let f = item, let c = self.clients.first(where: { $0.entry.uid == f.id }),
-        c.entry.host != f.host
+        !self.demo
       else { return }
       if !c.online && !c.profile.pin.isEmpty {
-        c.profile.entry.host = f.host
-        if !self.demo { c.resume() }
+        if c.entry.host != f.host { c.profile.entry.host = f.host }
+        if c.state == .reconnect { c.connect() } else { c.resume() }
       }
     }
+    browser.available = { [weak self] in self?.problem = "" }
     browser.failure = { [weak self] error in self?.problem = error }
     #if DEBUG && targetEnvironment(simulator)
       if ProcessInfo.processInfo.arguments.contains("-demo") {
@@ -385,7 +386,11 @@ enum StateOfLink: String {
         return
       }
     #endif
-    browser.start()
+  }
+  func activate() {
+    guard !demo else {return}
+    browser.restart()
+    clients.forEach { $0.resume() }
   }
   private func append(_ p: Profile) {
     let c = Client(p)
@@ -429,10 +434,11 @@ enum StateOfLink: String {
       samples = [Client.sample(false), Client.sample(true)]
     } else {
       samples = []
-      clients.forEach { $0.resume() }
+      activate()
     }
   }
   func suspend() {
+    browser.stop()
     for c in clients {
       c.persist()
       c.close()

@@ -5,6 +5,7 @@ import AppKit
 import Combine
 import Darwin
 import CryptoKit
+import Network
 
 struct CaptureMode: Decodable, Equatable, Identifiable {
     let width,height:Int
@@ -84,6 +85,7 @@ struct Snapshot: Decodable {
     var tcpPacing:Bool?
     var videoOptions:Bool?
     var adaptivePlayout:Bool?
+    var transport:TransportStats?
     var videoStats:VideoStats?
     var health="", error=""
     var sources=[String:String](), cameras=[String:String]()
@@ -223,27 +225,107 @@ struct Found: Identifiable {
     var windows=false
 }
 final class Bonjour:NSObject, NetServiceBrowserDelegate, NetServiceDelegate {
-    private let browser=NetServiceBrowser()
+    private var browser:NetServiceBrowser?
     private var services=[String:NetService]()
+    private var monitor:NWPathMonitor?
+    private var retry:DispatchWorkItem?
+    private var interval=2.0
+    private let type:String
     var change:((String,Found?)->Void)?
+    var video:((String,Int?)->Void)?
     var failure:((String)->Void)?
+    var available:(()->Void)?
+    init(type:String="_arborescence._tcp.") { self.type=type; super.init() }
     func start() {
-        browser.delegate=self
-        browser.searchForServices(ofType:"_arborescence._tcp.",inDomain:"local.")
+        guard monitor == nil else { return }
+        let path=NWPathMonitor()
+        monitor=path
+        var initial=true
+        path.pathUpdateHandler={ [weak self,weak path] _ in
+            guard let self,let path,self.monitor === path else { return }
+            if initial { initial=false; return }
+            self.schedule(0.6)
+        }
+        path.start(queue:.main)
+        search()
+    }
+    private func clear() {
+        browser?.delegate=nil
+        browser?.stop()
+        browser=nil
+        let previous=services
+        services.removeAll()
+        for (name,service) in previous {
+            service.delegate=nil
+            service.stop()
+            change?(name,nil)
+            video?(name,nil)
+        }
+    }
+    func stop() {
+        retry?.cancel();retry=nil
+        monitor?.cancel();monitor=nil
+        interval=2
+        clear()
+    }
+    deinit { monitor?.cancel(); retry?.cancel(); browser?.stop() }
+    func restart() {
+        if monitor == nil {start()} else {search()}
+    }
+    private func schedule(_ delay:Double) {
+        guard monitor != nil else {return}
+        retry?.cancel()
+        let next=DispatchWorkItem { [weak self] in self?.search() }
+        retry=next
+        DispatchQueue.main.asyncAfter(deadline:.now()+delay,execute:next)
+    }
+    private func search() {
+        retry?.cancel();retry=nil
+        clear()
+        let b=NetServiceBrowser()
+        browser=b
+        b.delegate=self
+        b.searchForServices(ofType:type,inDomain:"local.")
     }
     func netServiceBrowser(_ browser:NetServiceBrowser,didFind service:NetService,moreComing:Bool) {
+        guard browser === self.browser else {return}
+        services[service.name]?.delegate=nil
+        services[service.name]?.stop()
         services[service.name]=service
         service.delegate=self
         service.resolve(withTimeout:7)
     }
     func netServiceBrowser(_ browser:NetServiceBrowser,didRemove service:NetService,moreComing:Bool) {
-        services.removeValue(forKey:service.name)?.stop()
+        guard browser === self.browser else {return}
+        let old=services.removeValue(forKey:service.name)
+        old?.delegate=nil; old?.stop()
         change?(service.name,nil)
+        video?(service.name,nil)
     }
     func netServiceBrowser(_ browser:NetServiceBrowser,didNotSearch errorDict:[String:NSNumber]) {
+        guard browser === self.browser else {return}
         failure?("Bonjour indisponible · vérifier l’accès au réseau local")
+        schedule(interval);interval=min(60,interval*2)
+    }
+    func netServiceBrowserDidStopSearch(_ browser:NetServiceBrowser) {
+        if browser === self.browser && retry == nil {schedule(2)}
+    }
+    func netService(_ service:NetService,didNotResolve errorDict:[String:NSNumber]) {
+        guard services[service.name] === service else {return}
+        DispatchQueue.main.asyncAfter(deadline:.now()+5) { [weak self,weak service] in
+            guard let self, let service,self.services[service.name] === service else {return}
+            service.resolve(withTimeout:7)
+        }
     }
     func netServiceDidResolveAddress(_ service:NetService) {
+        guard services[service.name] === service else {return}
+        interval=2
+        if let video {
+            guard (1...65535).contains(service.port) else {return}
+            available?()
+            video(service.name,service.port)
+            return
+        }
         guard service.port==22, let data=service.txtRecordData(),
               let bytes=NetService.dictionary(fromTXTRecord:data)["id"],
               let uid=String(data:bytes,encoding:.utf8),
@@ -263,9 +345,148 @@ final class Bonjour:NSObject, NetServiceBrowserDelegate, NetServiceDelegate {
         guard !host.isEmpty else { return }
         let name=service.name.components(separatedBy:" · ").first ?? host
         let windows=NetService.dictionary(fromTXTRecord:data)["os"]==Data("windows".utf8)
+        available?()
         change?(service.name,Found(id:uid,name:name,host:host,windows:windows))
     }
 }
+struct TransportStats:Decodable {
+    let receivers:Int
+    let skipped:Int?
+    let mbps:Double?
+}
+
+private final class VideoDiscovery:ObservableObject {
+    @Published var names=[String:Int]()
+    @Published var errors=[String:String]()
+    @Published var portState=""
+    private var searches=[Bonjour]()
+    private var connection:NWConnection?
+    private var timer:DispatchWorkItem?
+    func start() {
+        stop()
+        for tag in ["OMT","NDI"] {
+            let b=Bonjour(type:"_"+tag.lowercased()+"._tcp.")
+            b.video={ [weak self] name,port in self?.names[tag+" · "+name]=port }
+            b.failure={ [weak self] error in self?.errors[tag]=error }
+            b.available={ [weak self] in self?.errors[tag]=nil }
+            searches.append(b);b.start()
+        }
+    }
+    func stop() {
+        for b in searches {b.stop()}
+        searches.removeAll()
+        names.removeAll()
+        errors.removeAll()
+        cancelCheck()
+    }
+    func cancelCheck() {
+        connection?.cancel()
+        connection=nil
+        timer?.cancel()
+        timer=nil
+        portState=""
+    }
+    // Probe only the authenticated station, never an address supplied by an mDNS peer.
+    func check(_ host:String) {
+        cancelCheck()
+        let c=NWConnection(host:.init(host),port:6510,using:.tcp)
+        connection=c
+        portState="Connexion…"
+
+        c.stateUpdateHandler={ [weak self,weak c] state in
+            guard let self,let c,self.connection === c else {return}
+            switch state {
+            case .ready: self.finish(c,"Accessible")
+            case .failed(let reason):self.finish(c,reason.localizedDescription)
+            case .waiting(.posix(.ECONNREFUSED)):self.finish(c,"Connexion refusée")
+            default:break
+            }
+        }
+        let timeout=DispatchWorkItem { [weak self,weak c] in if let c { self?.finish(c,"Délai dépassé") } }
+        timer=timeout
+        DispatchQueue.main.asyncAfter(deadline:.now()+5,execute:timeout)
+        c.start(queue:.main)
+    }
+    private func finish(_ c:NWConnection,_ result:String) {
+        guard connection === c else {return}
+        cancelCheck()
+        portState=result
+    }
+    deinit {connection?.cancel(); timer?.cancel()}
+}
+
+struct NetworkPanel:View {
+    let host:String
+    let snapshot:Snapshot
+    @Environment(\.scenePhase) private var phase
+    @State private var open=false
+    @StateObject private var discovery=VideoDiscovery()
+    private var observing:Bool {
+        #if os(macOS)
+        return open
+        #else
+        return open && phase == .active
+        #endif
+    }
+    private var omt:Bool {
+        let lane=snapshot.lanes[2]
+        return lane.active && lane.route?.protocol=="OMT"
+    }
+    private func rate(_ n:Double?)->String {
+        guard let n else {return "—"}
+        return n.formatted(.number.precision(.fractionLength(0...2)))+" Mbit/s"
+    }
+    var body:some View {
+        DisclosureGroup(isExpanded:$open) {
+            VStack(alignment:.leading,spacing:12) {
+                LabeledContent("SSH · TCP 22",value:"Connecté")
+                LabeledContent("Trafic sortant de la station",value:rate(snapshot.tx))
+                if let t=snapshot.transport {
+                    LabeledContent("Lecteurs de la caméra",value:String(t.receivers))
+                    if let mbps=t.mbps {
+                        LabeledContent("OMT · total envoyé",value:rate(mbps))
+                        LabeledContent("Images écartées en attente",value:String(t.skipped ?? 0))
+                    } else {
+                        Text("NDI indique le nombre de connexions. Le trafic de la station inclut toutes ses applications.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                } else {
+                    Text(snapshot.lanes[2].active ? "Mesures indisponibles sur cette version":"Émission caméra arrêtée")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+                if omt {
+                    Button("Tester OMT · TCP 6510") {discovery.check(host)}
+                    if !discovery.portState.isEmpty { Text(discovery.portState) }
+                }
+                Divider()
+                Text("Sources visibles depuis cette régie").font(.headline)
+                ForEach(discovery.names.keys.sorted(),id:\.self) {name in
+                    LabeledContent(name,value:"Port "+String(discovery.names[name] ?? 0))
+                }
+                if discovery.names.isEmpty {Text("Aucune annonce résolue pour le moment.").foregroundStyle(.secondary)}
+                ForEach(discovery.errors.keys.sorted(),id:\.self) {key in
+                    Text(key+" · "+(discovery.errors[key] ?? "")).foregroundStyle(.orange)
+                }
+                Text("Les ports annoncés par Bonjour indiquent où joindre les sources. Seul le test TCP vérifie l’accès OMT, sans lire d’image.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Button("Relancer la découverte",systemImage:"arrow.clockwise") { discovery.start() }
+            }.monospacedDigit().padding(.top,10)
+        } label:{
+            Label("Diagnostic réseau",systemImage:"network")
+        }
+        .onChange(of:observing,initial:true) {_,active in
+            if active {discovery.start()} else {discovery.stop()}
+        }
+        #if os(macOS)
+        .onReceive(NotificationCenter.default.publisher(for:NSApplication.didBecomeActiveNotification)) { _ in
+            if open {discovery.start()}
+        }
+        #endif
+        .onChange(of:omt) {_,_ in discovery.cancelCheck()}
+        .onDisappear {discovery.stop()}
+    }
+}
+
 #if os(macOS)
 let appFolder=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Arborescence")
 // One-shot pipe with a random name inside a private directory. No password in
@@ -576,12 +797,20 @@ final class Fleet:ObservableObject {
             for e in entries where e.valid && e.patches.count==3 { _=register(e) }
         }
         if let data=try? Data(contentsOf:presets),let list=try? JSONDecoder().decode([SceneFile].self,from:data) {scenes=list}
+        bonjour.available={ [weak self] in
+            if self?.warning.hasPrefix("Bonjour indisponible")==true {self?.warning=""}
+        }
         bonjour.failure={ [weak self] in self?.warning=$0 }
         bonjour.change={ [weak self] name,item in
             guard let self else{return}
             self.found[name]=item
             if let item,let s=self.stations.first(where:{$0.entry.uid==item.id}),s.canReconnect,
-               s.entry.host==item.host && self.editor==nil && !self.loginMode {s.connect(false)}
+               self.editor==nil && !self.loginMode {
+                if s.entry.identity != nil && s.entry.host != item.host && !s.entry.host.hasSuffix(".local") {
+                    s.entry.host=item.host
+                }
+                if s.entry.host==item.host || s.entry.host.hasSuffix(".local") {s.connect(false)}
+            }
         }
     }
     func start(_ args:[String]) {
@@ -620,6 +849,6 @@ final class Fleet:ObservableObject {
         }
         save()
     }
-    func quit() {save();stations.forEach{$0.disconnect()}}
+    func quit() {bonjour.stop();save();stations.forEach{$0.disconnect()}}
 }
 #endif

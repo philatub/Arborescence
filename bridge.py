@@ -1,5 +1,6 @@
 """One independent sender per process. All network publication is opt-in."""
 import argparse
+from collections import deque
 import ctypes as C
 import ipaddress
 from pathlib import Path
@@ -42,13 +43,35 @@ class Movie:
         self.process.wait()
 
 
+class Subscriber:
+    """One writer per TCP stream. Never replace a partially written frame."""
+    def __init__(self, sock):
+        self.sock = sock
+        self.active = False
+        self.pending = deque()
+        self.writing = None
+        self.skipped = self.sent = 0
+        self.since = time.monotonic()
+        self.mbps = 0.0
+
+    def complete(self, length):
+        now = time.monotonic()
+        self.sent += length
+        if now - self.since >= 1:
+            self.mbps = self.sent * 8e-6 / (now - self.since)
+            self.sent = 0
+            self.since = now
+
+
 class Publisher:
-    """One video subscriber and separate optional metadata connections."""
+    """Encode once, share immutable packets, bound memory and latency per viewer."""
     def __init__(self, host, port):
-        self.video = None
-        self.lock = threading.Lock()
-        self.slots = threading.BoundedSemaphore(6)
-        self.server = socket.create_server((host, port), backlog=6)
+        self.condition = threading.Condition()
+        self.peers = {}
+        self.closed = False
+        self.queue_limit = 1
+        self.slots = threading.BoundedSemaphore(24)
+        self.server = socket.create_server((host, port), backlog=24)
         self.server.settimeout(.3)
 
     def serve(self):
@@ -65,10 +88,16 @@ class Publisher:
                 s.close()
 
     def control(self, s):
+        peer = Subscriber(s)
         try:
             s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             s.settimeout(4)
+            with self.condition:
+                if self.closed:
+                    return
+                self.peers[s] = peer
             head = bytearray(16)
+            writer = None
             while True:
                 exact(s, head)
                 kind, _, _, length = parse_header(head)
@@ -76,37 +105,98 @@ class Publisher:
                     break
                 msg = bytearray(length)
                 exact(s, msg)
-                if msg.startswith(b'<OMTSubscribe '):
-                    with self.lock:
-                        if b'Video="true"' in msg:
-                            if self.video and self.video != s:
-                                return
-                            self.video = s
-                        elif b'Video="false"' in msg and self.video == s:
-                            self.video = None
+                match = re.search(rb"""\bVideo\s*=\s*["'](true|false)["']""", msg, re.I)
+                if msg.lstrip().startswith(b'<OMTSubscribe ') and match:
                     s.settimeout(None)
+                    with self.condition:
+                        if self.closed:
+                            break
+                        peer.active = match[1].lower() == b'true'
+                        if not peer.active:
+                            peer.pending.clear()
+                        elif writer is None:
+                            writer = threading.Thread(target=self._write, args=(peer,),
+                                                      daemon=True, name='OMT-TCP')
+                            writer.start()
+                        self.condition.notify_all()
         except (ValueError, EOFError, OSError):
             pass
         finally:
-            with self.lock:
-                if self.video == s:
-                    self.video = None
+            with self.condition:
+                self.peers.pop(s, None)
+                self.condition.notify_all()
+            self.shutdown(s)
             s.close()
             self.slots.release()
 
+    @staticmethod
+    def shutdown(sock):
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
 
-    def disconnect(self):
-        with self.lock:
-            s, self.video = self.video, None
-        if s:
-            try:
-                s.shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass
+    def write_packet(self, sock, packet):
+        sock.sendall(packet)
+
+    def _write(self, peer):
+        s = peer.sock
+        try:
+            while True:
+                with self.condition:
+                    self.condition.wait_for(lambda: self.closed or s not in self.peers
+                                            or peer.pending)
+                    if self.closed or s not in self.peers:
+                        return
+                    peer.writing = time.monotonic()
+                    while len(peer.pending) > 1 and peer.writing - peer.pending[0][0] > .065:
+                        peer.pending.popleft()
+                        peer.skipped += 1
+                    _, packet = peer.pending.popleft()
+                self.write_packet(s, packet)
+                with self.condition:
+                    peer.complete(len(packet))
+                    peer.writing = None
+                del packet
+        except OSError:
+            self.shutdown(s)
+
+    @property
+    def receivers(self):
+        with self.condition:
+            return sum(p.active for p in self.peers.values())
+
+    def transport(self):
+        with self.condition:
+            active = [p for p in self.peers.values() if p.active]
+            now = time.monotonic()
+            return dict(receivers=len(active), skipped=sum(p.skipped for p in active),
+                        mbps=round(sum(p.mbps for p in active if now-p.since < 2), 2))
+
+    def publish_frame(self, packet):
+        stalled = []
+        with self.condition:
+            now = time.monotonic()
+            for peer in self.peers.values():
+                if peer.writing is not None and now-peer.writing > 5:
+                    stalled.append(peer.sock)
+                elif peer.active:
+                    if len(peer.pending) >= self.queue_limit:
+                        peer.skipped += len(peer.pending)
+                        peer.pending.clear()
+                    peer.pending.append((now,packet))
+            self.condition.notify_all()
+        for sock in stalled:
+            self.shutdown(sock)
 
     def close(self):
+        with self.condition:
+            self.closed = True
+            sockets = list(self.peers)
+            self.condition.notify_all()
         self.server.close()
-        self.disconnect()
+        for sock in sockets:
+            self.shutdown(sock)
 
 
 class Sender(Publisher):
@@ -155,9 +245,7 @@ class Sender(Publisher):
                 if msg in modes:
                     self.mode = modes[msg]
                     print(f'Canal {self.channel} · mode {self.mode}', flush=True)
-            with self.lock:
-                s = self.video
-            if not s:
+            if not self.receivers:
                 if self.sy:
                     self.sy.ar_pump()
                 last = None
@@ -191,18 +279,8 @@ class Sender(Publisher):
             n = self.codec.encode(self.codec.ctx, pixels, self.w*4, self.packet, MAX_PACKET)
             if not 0 < n <= MAX_PACKET:
                 raise RuntimeError('Échec VMX')
-            try:
-                s.sendall(HEADER.pack(1, 2, stamp(frame,self.fps), 0, n+32)+self.info)
-                s.sendall(memoryview(self.packet).cast('B')[:n])
-            except OSError:
-                try:
-                    s.shutdown(socket.SHUT_RDWR)
-                except OSError:
-                    pass
-                with self.lock:
-                    if self.video is s:
-                        self.video = None
-                continue
+            self.publish_frame(b''.join((HEADER.pack(1, 2, stamp(frame,self.fps), 0, n+32),
+                                         self.info, memoryview(self.packet).cast('B')[:n])))
             sent += 1
             total += n+48
             elapsed = time.monotonic()-start

@@ -581,7 +581,10 @@ struct StationView:View {
             HStack{Text(s.alert).textSelection(.enabled); Spacer(); Button("Fermer",systemImage:"xmark"){s.alert=""}.labelStyle(.iconOnly)}
                 .foregroundStyle(.orange).panel()
         }
-        if s.connected {Health(data:s.snapshot).panel()}
+        if s.connected {
+            Health(data:s.snapshot).panel()
+            NetworkPanel(host:s.entry.host,snapshot:s.snapshot).id(s.id).panel()
+        }
         HStack{
             Picker("Page",selection:$settings){Text("Flux vidéo").tag(false); Text("Réglages").tag(true)}
                 .labelsHidden().pickerStyle(.segmented).frame(width:280)

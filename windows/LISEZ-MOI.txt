@@ -1,4 +1,4 @@
-Arborescence 0.5.0 · Station Windows x64 · Prototype de test privé
+Arborescence 0.6.0 · Station Windows x64 · Prototype de test privé
 
 Windows 10 ou 11 x64, processeur SSE4.2. L’archive contient le lanceur,
 le moteur OMT/VMX1, Python, Qt et FFmpeg. Aucune installation de Python
@@ -92,7 +92,7 @@ Une mesure absente signifie que Windows n’a pas fourni les compteurs.
 
 La commande à distance est facultative. Activer le serveur OpenSSH Windows
 pour le compte qui utilise le bureau. La station ouverte annonce sa présence
-par Bonjour si sshd fonctionne. Dans la régie Mac 0.5.0, choisir Windows x64
+par Bonjour si sshd fonctionne. Dans la régie Mac 0.6.0, choisir Windows x64
 et le compte Windows. Le même utilisateur doit avoir ouvert la station
 sur le bureau avant la connexion SSH. La régie ne lance pas de bureau.
 Pour continuer sans le Mac, laisser la station ouverte. Fermer sa fenêtre
